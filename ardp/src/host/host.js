@@ -25,6 +25,21 @@ const FAILURES_BEFORE_LOCK = 5;
 
 const tidyAddress = (address) => String(address || '').replace(/^::ffff:/i, '');
 
+// who an address is when it comes to counting. one ipv6 customer holds 2^64 addresses,
+// so the wrong codes, the connections and the questions of a whole /64 are counted together
+function network(address) {
+  const text = String(address || '').toLowerCase().split('%')[0];
+  if (!text.includes(':')) return text;
+  const [head, tail] = text.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = text.includes('::') ? [...left, ...new Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups
+    .slice(0, 4)
+    .map((group) => group.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`;
+}
+
 // a name the other side gave itself ends up in lists and questions on this screen.
 // nothing in it may change how the line around it reads
 const label = (text, max) =>
@@ -124,8 +139,8 @@ class ArdpHost extends EventEmitter {
   }
 
   _accept(socket) {
-    const address = tidyAddress(socket.remoteAddress);
-    const sameAddress = [...this.connections].filter((s) => s.address === address).length;
+    const from = network(tidyAddress(socket.remoteAddress));
+    const sameAddress = [...this.connections].filter((s) => s.net === from).length;
     // one address cannot take every slot
     if (this.connections.size >= MAX_CONNECTIONS || (!this.local && sameAddress >= MAX_PER_ADDRESS)) {
       socket.destroy();
@@ -137,7 +152,7 @@ class ArdpHost extends EventEmitter {
 
   _lockedFor(address, now = Date.now()) {
     if (!this.lockout) return 0;
-    const entry = this._failures.get(address);
+    const entry = this._failures.get(network(address));
     return entry && entry.until > now ? entry.until - now : 0;
   }
 
@@ -145,18 +160,19 @@ class ArdpHost extends EventEmitter {
     for (const [key, entry] of this._failures) {
       if (now - entry.last > 60 * 60 * 1000) this._failures.delete(key);
     }
-    const entry = this._failures.get(address) || { count: 0, until: 0, last: now };
+    const from = network(address);
+    const entry = this._failures.get(from) || { count: 0, until: 0, last: now };
     entry.count += 1;
     entry.last = now;
     if (entry.count >= FAILURES_BEFORE_LOCK) {
       const step = entry.count - FAILURES_BEFORE_LOCK;
       entry.until = now + Math.min(10 * 60 * 1000, 30000 * 2 ** step);
     }
-    this._failures.set(address, entry);
+    this._failures.set(from, entry);
   }
 
   _recordSuccess(address) {
-    this._failures.delete(address);
+    this._failures.delete(network(address));
   }
 }
 
@@ -166,6 +182,7 @@ class HostSession {
     this.id = host._nextId++;
     this.address = tidyAddress(socket.remoteAddress);
     this.loopback = isLoopback(this.address);
+    this.net = network(this.address);
     this.clientIdentity = identityOf(socket);
     this.client = { name: '', platform: '', version: '' };
     this.since = Date.now();
@@ -387,13 +404,13 @@ class HostSession {
       const who = { address: this.address, identity: this.clientIdentity, name: this.client.name, source: about.id, kind: about.kind, sourceName: about.name, viewOnly: msg.viewOnly === true };
       if (this.host.approve && !(this.host.trusted && this.host.trusted(who))) {
         // one question per address at a time, so the screen cannot be flooded with them
-        if (this.host._asking.has(this.address)) throw new ArdpError('denied', 'The other computer is already being asked.');
-        this.host._asking.add(this.address);
+        if (this.host._asking.has(this.net)) throw new ArdpError('denied', 'The other computer is already being asked.');
+        this.host._asking.add(this.net);
         this._asking = new AbortController();
         this.channel.sendJson(T.WAIT, { for: 'approval' });
         const allowed = await this.host.approve(who, this._asking.signal);
         this._asking = null;
-        this.host._asking.delete(this.address);
+        this.host._asking.delete(this.net);
         if (this.channel.closed) return;
         if (!allowed) {
           // a no counts like a wrong code, so asking again and again locks the address out
@@ -452,7 +469,7 @@ class HostSession {
     clearTimeout(this._deadline);
     if (this._asking) {
       this._asking.abort();
-      this.host._asking.delete(this.address);
+      this.host._asking.delete(this.net);
     }
     clearInterval(this._flowTimer);
     if (this.stream) {
@@ -469,4 +486,4 @@ class HostSession {
   }
 }
 
-module.exports = { ArdpHost };
+module.exports = { ArdpHost, network };

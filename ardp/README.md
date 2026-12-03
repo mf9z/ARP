@@ -174,6 +174,9 @@ passes so text ends up sharp. The wire format is in
   them. On a Mac it runs with the hardened runtime. Together that stops another
   program on the computer from borrowing the app's screen recording and
   accessibility permissions.
+- Wrong codes, connections and questions are counted per address, and a whole
+  IPv6 /64 is one address, so the lockout cannot be dodged by changing the end
+  of the address.
 - Strangers get a few kilobytes and 15 seconds; one address cannot take every
   connection slot.
 

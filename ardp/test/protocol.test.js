@@ -11,7 +11,7 @@ const wire = require('../src/protocol/wire');
 const auth = require('../src/protocol/auth');
 const input = require('../src/protocol/input');
 const { parseAddress, formatAddress, isLoopback } = require('../src/common/address');
-const { ArdpHost } = require('../src/host/host');
+const { ArdpHost, network } = require('../src/host/host');
 const { ArdpClient } = require('../src/client/client');
 const { Source, SourceStream } = require('../src/host/source');
 const { FlowControl } = require('../src/host/flow');
@@ -627,4 +627,23 @@ test('folders are asked for in one direction only', async (t) => {
   );
   host.disconnect();
   assert.equal(await waiting, 'kicked');
+});
+
+test('a whole ipv6 network is counted as one address', async (t) => {
+  const { host } = await startHost(t);
+  assert.equal(network('192.168.1.20'), '192.168.1.20');
+  assert.equal(network('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1:2::/64');
+  assert.equal(network('2001:0DB8:0001:0002::9'), '2001:db8:1:2::/64');
+  assert.equal(network('2001:db8::7'), '2001:db8:0:0::/64');
+  assert.equal(network('::1'), '0:0:0:0::/64');
+  assert.equal(network('fe80::1c2d:3e4f:5a6b:7c8d%en0'), 'fe80:0:0:0::/64');
+  assert.notEqual(network('2001:db8:1:2::1'), network('2001:db8:1:3::1'));
+
+  // five wrong codes from one address lock out every address next to it, and no others
+  for (let i = 0; i < 5; i++) host._recordFailure(`2001:db8:1:2::${i + 1}`);
+  assert.ok(host._lockedFor('2001:db8:1:2:ffff:ffff:ffff:ffff') > 0, 'changing the address inside the network does not start over');
+  assert.equal(host._lockedFor('2001:db8:1:3::1'), 0);
+  assert.equal(host._lockedFor('192.168.1.20'), 0);
+  host._recordSuccess('2001:db8:1:2::abcd');
+  assert.equal(host._lockedFor('2001:db8:1:2::1'), 0);
 });

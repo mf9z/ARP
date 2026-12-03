@@ -10,6 +10,9 @@ const AT_ONCE = 48;
 
 const refuse = (code, text) => new ArdpError(code, text);
 
+// a drive letter can be a network share that is switched off; it gets a moment, not a minute
+const soon = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+
 // a folder on one of this computer's own disks, written out in full. nothing else is
 // looked at: a network path would make this computer sign in to a server the caller picked
 function normalise(target, platform = process.platform) {
@@ -40,9 +43,12 @@ async function roots(platform = process.platform) {
   if (platform !== 'win32') return { path: '', parent: null, sep, entries: [{ name: '/', kind: 'drive', size: null, modified: null }], truncated: false };
   const found = await Promise.all(
     'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) =>
-      fs.promises.access(`${letter}:\\`).then(
-        () => letter,
-        () => null,
+      soon(
+        fs.promises.access(`${letter}:\\`).then(
+          () => letter,
+          () => null,
+        ),
+        1500,
       ),
     ),
   );

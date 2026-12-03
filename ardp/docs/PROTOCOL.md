@@ -88,7 +88,7 @@ ARDP is meant to be reachable over a network you do not trust. Every byte after 
 | Reads the traffic | Nothing. Picture, input and clipboard are TLS application data. The handshake messages are too, so a recording gives no offline guess at the code without also breaking TLS. |
 | Sits in the middle with a certificate of its own | The client's proof covers the certificate it saw, so it does not verify at the host. The attacker learns one HMAC it cannot check a guess against without paying scrypt per guess, and gets no session. A client that has connected to this host before also sees that the fingerprint changed and asks its user before sending anything. |
 | Sits in the middle with a stolen copy of the host's key | The proof also covers keying material exported from the one TLS session it was made for, so it cannot be relayed into another. |
-| Guesses codes at the host | One scrypt and one round trip per guess, 5 guesses per address before a lockout that doubles from 30 seconds to 10 minutes, at most 16 connections at a time. A generated code is 12 characters from an alphabet of 31, about 59 bits. |
+| Guesses codes at the host | One scrypt and one round trip per guess, 5 guesses per address before a lockout that doubles from 30 seconds to 10 minutes, at most 16 connections at a time. An IPv6 /64 counts as one address, so moving around inside a network does not start the count again. A generated code is 12 characters from an alphabet of 31, about 59 bits. |
 | Runs a fake host | It has to prove the code back before the client believes anything it says (`host_untrusted`). It can only ever send picture: no message lets a host read from or steer a client. |
 | Sends malformed or oversized messages | Lengths are capped before authentication (4 KiB at the host, 256 KiB at the client) and after it. A message for the wrong role or out of order ends the connection. |
 
@@ -99,7 +99,7 @@ ARDP is meant to be reachable over a network you do not trust. Every byte after 
 - The first connection to a host is trust on first use. The fingerprint is not checked against anything yet; what makes that connection safe is the code proof, which is exactly as strong as the code. A short code somebody chose by hand weakens everything in this section.
 - There is no forward secrecy beyond what TLS gives, and no end-to-end layer above TLS: the two ends are the only parties, so there is nothing in between for one to protect against.
 - A computer that has the code and is let in sees the screen and, unless the host only allows watching, has the pointer and keyboard of whoever is logged in. Where the host allows it, a client with control can also read the names, sizes and dates of every file the logged-in account can see, though not their contents. The protocol has no finer permission than view, control, and control with files.
-- Denial of service: someone who can reach the port can occupy connection slots (16 in all, 4 per address) and get an address locked out by guessing from it.
+- Denial of service: someone who can reach the port can occupy connection slots (16 in all, 4 per address or IPv6 /64) and get an address locked out by guessing from it.
 - Anything already on either computer. Malware on the host can read the code from the running app; on the client it can watch the session.
 
 The implementation has had no outside audit.

@@ -1,6 +1,6 @@
 {
   "name": "ardp",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "ARDP - Aesthetic Remote Desktop Protocol. The remote desktop part of ARP.",
   "author": "rohann",
   "repository": {
@@ -20,6 +20,6 @@
     "selfsigned": "^5.5.0"
   },
   "devDependencies": {
-    "electron": "45.5.0"
+    "electron": "45.6.1"
   }
 }
