@@ -1,0 +1,109 @@
+/* the launcher's windows fit their content; this one fills whatever size it is given */
+html,
+body.files {
+  height: 100%;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 6px;
+}
+.bar .where {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+body.files .message {
+  margin: 0 10px 6px;
+}
+
+.heads,
+#file-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 132px;
+  gap: 8px;
+}
+.heads {
+  margin: 0 10px;
+  padding: 3px 8px 3px 30px;
+  border: 1px solid var(--line-soft);
+  border-bottom: 0;
+  background: linear-gradient(#ffffff, #ececec);
+  color: var(--text-dim);
+}
+.heads span:nth-child(2) {
+  text-align: right;
+}
+
+#file-list {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  margin: 0 10px;
+}
+#file-list li {
+  align-items: center;
+  padding: 0 7px 0 6px;
+}
+#file-list li .what {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#file-list li .state {
+  display: contents;
+}
+#file-list li .size {
+  text-align: right;
+  color: var(--text-dim);
+}
+#file-list li .when {
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* a small drawn mark in front of each name: folder, file, disk, shortcut */
+#file-list li .what::before {
+  content: '';
+  flex: none;
+  width: 15px;
+  height: 12px;
+  border: 1px solid #8a8a8a;
+  background: #ffffff;
+}
+#file-list li[data-kind='folder'] .what::before {
+  border-color: #b98a12;
+  border-top-width: 3px;
+  background: #f8d568;
+}
+#file-list li[data-kind='drive'] .what::before {
+  height: 9px;
+  border-color: #5e5e5e;
+  border-bottom-width: 3px;
+  background: #dcdcdc;
+}
+#file-list li[data-kind='link'] .what::before {
+  border-style: dashed;
+  border-color: var(--blue-deep);
+  background: var(--blue-wash);
+}
+#file-list .empty {
+  display: block;
+}
+
+body.files .statusbar {
+  margin-top: 6px;
+}

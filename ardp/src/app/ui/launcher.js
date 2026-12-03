@@ -281,6 +281,9 @@
     $('host-enabled').checked = host.enabled;
     $('host-control').checked = host.allowControl && host.canControl;
     $('host-control').disabled = !host.canControl;
+    // files go with control: someone who may only watch gets neither
+    $('host-files').checked = !!host.allowFiles && host.allowControl && host.canControl;
+    $('host-files').disabled = !(host.allowControl && host.canControl);
     $('host-ask').checked = host.askFirst;
 
     // macos has to be told twice: once for the picture, once for the pointer and keys
@@ -329,7 +332,7 @@
         const li = document.createElement('li');
         const who = document.createElement('span');
         who.className = 'who';
-        who.textContent = `${s.name || 'Unknown'}${s.address ? ` (${s.address})` : ''} - ${s.control ? 'controlling' : 'watching'}${s.operator ? ', operator' : ''}`;
+        who.textContent = `${s.name || 'Unknown'}${s.address ? ` (${s.address})` : ''} - ${s.control ? 'controlling' : 'watching'}${s.operator ? ', operator' : ''}${s.files ? ', looked at files' : ''}`;
         li.append(who);
         // a computer that showed an identity of its own can be let in unasked from now on
         if (s.known && !s.operator) {
@@ -380,6 +383,7 @@
 
   $('host-enabled').addEventListener('change', (e) => changeHost({ enabled: e.target.checked }));
   $('host-control').addEventListener('change', (e) => changeHost({ allowControl: e.target.checked }));
+  $('host-files').addEventListener('change', (e) => changeHost({ allowFiles: e.target.checked }));
   $('host-ask').addEventListener('change', (e) => changeHost({ askFirst: e.target.checked }));
   $('host-port').addEventListener('change', (e) => {
     const port = Number(e.target.value);

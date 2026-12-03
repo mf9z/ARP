@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('ardpSession', {
   display: (id) => ipcRenderer.send('session:display', id),
   action: (name) => ipcRenderer.send('session:action', name),
   control: (on) => ipcRenderer.send('session:control', on === true),
+  files: () => ipcRenderer.send('session:files'),
   window: (action) => ipcRenderer.send('window:action', action),
 
   onInit: on('session:init'),

@@ -443,6 +443,39 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
       expect(session.opened.kind === 'desktop' && (await js(rdp, `document.getElementById('chooser').hidden`)), 'with no vm running it goes straight to the pc');
 
       if (steer) {
+        // the other computer's folders: off until someone there says so, then names only
+        {
+          const shelf = fs.realpathSync(fs.mkdtempSync(path.join(require('os').tmpdir(), 'arp-shelf-')));
+          fs.mkdirSync(path.join(shelf, 'Projects'));
+          fs.writeFileSync(path.join(shelf, 'notes.txt'), 'hello');
+          const told = (win) => js(win, `document.getElementById('message').hidden ? '' : document.getElementById('message-text').textContent`);
+
+          await until('the files button', () => js(session.win, `!document.getElementById('files').hidden && !document.getElementById('files').disabled`));
+          await click(session.win, 'files');
+          await until('the files window', () => session.files && !session.files.webContents.isLoading());
+          const shelves = session.files;
+          const refused = await until('the refusal', () => told(shelves));
+          expect(/does not show its files/.test(refused) && !shelves.isVisible(), `files are off until someone at the other computer turns them on: "${refused.slice(0, 44)}…"`);
+
+          hostService.setAllowFiles(true);
+          await click(shelves, 'refresh');
+          await until('the disks', () => js(shelves, `document.querySelectorAll('#file-list li[data-kind="drive"]').length > 0`));
+          const listing = await js(shelves, `window.ardpFiles.list(${JSON.stringify(shelf)})`);
+          const seen = (listing.entries || []).map((e) => `${e.kind} ${e.name} ${e.size}`).join(', ');
+          expect(listing.path === shelf && seen === 'folder Projects null, file notes.txt 5', `a folder on the other computer is listed: ${seen || listing.error}`);
+          const elsewhere = await js(shelves, `window.ardpFiles.list(${JSON.stringify(process.platform === 'win32' ? '\\\\\\\\server\\\\share' : 'server/share')})`);
+          expect(elsewhere.error === 'denied', `a path that is not on that computer is refused: ${elsewhere.error}`);
+          await until('the host to note it', () => hostService.state().sessions.some((s) => s.files));
+          expect(await js(rdp, `document.getElementById('host-files').checked && /looked at files/.test(document.querySelector('#host-sessions .who').textContent)`), 'the other computer shows that its files were looked at');
+
+          hostService.setAllowFiles(false);
+          const after = await js(shelves, `window.ardpFiles.list(${JSON.stringify(shelf)})`);
+          expect(after.error === 'denied', 'unticking the box stops it in the middle of a session');
+          shelves.close();
+          await until('the files window to close', () => !session.files);
+          fs.rmSync(shelf, { recursive: true, force: true });
+        }
+
         // this is the same computer, so it starts out watching, with a button to take control
         const mode = () => js(session.win, `(() => { const b = document.getElementById('mode'); return b.hidden || b.disabled ? '' : b.textContent.trim(); })()`);
         await until('the control button', mode);

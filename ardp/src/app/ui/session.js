@@ -154,6 +154,11 @@
         ? 'The other computer only lets you watch.'
         : 'Click to use your mouse and keyboard on the other computer.';
 
+    // folders belong to a desktop, and to someone who has been given control of it
+    const files = $('files');
+    files.hidden = !opened || ended || opened.kind !== 'desktop';
+    files.disabled = !opened || !opened.control || !live;
+
     const item = menu.querySelector('[data-action="viewonly"]');
     item.setAttribute('aria-checked', String(!on));
     item.setAttribute('aria-disabled', String(refused || !live));
@@ -366,6 +371,7 @@
     canvas.focus();
   }
   $('mode').addEventListener('click', toggleControl);
+  $('files').addEventListener('click', () => api.files());
 
   $('min').addEventListener('click', () => api.window('minimize'));
   $('max').addEventListener('click', () => api.window(fullscreen ? 'fullscreen' : 'maximize'));

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:" />
+    <title>Files</title>
+    <link rel="stylesheet" href="chrome.css" />
+    <link rel="stylesheet" href="launcher.css" />
+    <link rel="stylesheet" href="files.css" />
+  </head>
+  <body class="files inactive">
+    <svg width="0" height="0" class="defs" aria-hidden="true">
+      <symbol id="ico-warning" viewBox="0 0 16 16">
+        <path fill="#f5c400" stroke="#282121" stroke-width="1" stroke-linejoin="round" d="M8 1.5 15 14H1z" />
+        <path fill="#282121" d="M7.25 6h1.5v4h-1.5zM7.25 11h1.5v1.5h-1.5z" />
+      </symbol>
+    </svg>
+
+    <header class="titlebar">
+      <span class="tb-icon"><img src="logo.svg" alt="" /></span>
+      <div class="tb-title" id="window-title">Files</div>
+      <div class="tb-controls">
+        <button class="tb-btn" id="min" aria-label="Minimize" tabindex="-1">
+          <svg viewBox="0 0 10 10" shape-rendering="crispEdges"><path d="M0 5.5h10" /></svg>
+        </button>
+        <button class="tb-btn" id="max" aria-label="Maximize" tabindex="-1">
+          <svg viewBox="0 0 10 10" shape-rendering="crispEdges"><path d="M0.5 0.5h9v9h-9z" /></svg>
+        </button>
+        <button class="tb-btn tb-close" id="close" aria-label="Close" tabindex="-1">
+          <svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="bar">
+      <button class="btn small" id="up" type="button" title="The folder this one is in (Backspace)">Up</button>
+      <div class="field readonly where" id="path"></div>
+      <button class="btn small" id="refresh" type="button">Refresh</button>
+    </div>
+
+    <div class="message" id="message" role="alert" hidden>
+      <svg width="16" height="16"><use href="#ico-warning" /></svg>
+      <span id="message-text"></span>
+    </div>
+
+    <div class="heads" aria-hidden="true"><span>Name</span><span>Size</span><span>Changed</span></div>
+    <ul class="listbox" id="file-list" role="listbox" tabindex="0"></ul>
+
+    <footer class="statusbar">
+      <div class="pane grow" id="status">Reading…</div>
+    </footer>
+
+    <script src="listbox.js"></script>
+    <script src="files.js"></script>
+  </body>
+</html>

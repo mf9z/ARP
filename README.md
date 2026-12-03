@@ -113,6 +113,10 @@ Every computer runs the same app.
    asked about again. Untick **Ask me before someone connects** to skip the
    question for everyone, for when nobody is there.
 
+**Files** in the session's title bar lists the folders on the other computer,
+once someone there has ticked **Let them see the files on this computer**. It
+shows names, sizes and dates and changes nothing.
+
 If the other computer has a virtual machine running you're asked which to
 open, the main PC or the VM. A VM running on your own computer shows up in
 **Remote desktop** with an **Open** button, no address needed.
@@ -166,7 +170,7 @@ allow each connection.
 What it does not do: there is no relay or NAT traversal, so reaching a computer
 from outside your network means forwarding a port or using a VPN. The first
 connection to a computer trusts its certificate on first use. Anyone who has
-the code and is let in gets the whole desktop. Nobody outside the project has
+the code and is let in gets the whole desktop, and the names of its files where that is switched on. Nobody outside the project has
 audited it. The full list is in the
 [security model](ardp/docs/PROTOCOL.md#security-model).
 

@@ -62,6 +62,7 @@ studio-pc               a name works too
 | in a session        | what it does |
 |---------------------|--------------|
 | **Take control**    | the button in the title bar. Click it to use your mouse and keyboard on the other computer; it turns blue and reads **Controlling**. Click again to go back to watching |
+| **Files**           | the button next to it. Opens a list of the folders on the other computer: names, sizes and dates. Double-click a folder to go in, **Up** or Backspace to go out |
 | click the penguin   | window menu: full screen, view only, switch display, send the Windows key, disconnect |
 | `Ctrl+Alt+Enter`    | full screen. The title bar hides; rest the pointer on the top edge to get it back |
 | copy / paste        | text copied on one side can be pasted on the other |
@@ -72,6 +73,18 @@ With **Ask me before someone connects** ticked (it is by default), the computer
 being connected to shows who is asking and waits for **Allow** or **Deny**. No
 answer in 30 seconds counts as no. Untick it to reach a computer nobody is
 sitting at.
+
+### Files
+
+**Files** in a session's title bar lists the folders of the computer you are
+connected to. It only looks: nothing is opened, copied or changed.
+
+It is off on every computer until someone there ticks **Let them see the files
+on this computer** under **This computer** and confirms it, and it needs
+control of that computer as well. Unlike the pointer, looking through folders
+shows nothing on the other computer's screen, so its list of connected
+computers says **looked at files** next to anyone who did. Network shares are
+not listed, only that computer's own disks. In private mode the list is closed.
 
 ### Operators
 
@@ -124,6 +137,10 @@ passes so text ends up sharp. The wire format is in
 - A host's identity is remembered. If it changes you're asked before going on.
 - Five wrong codes lock that address out, for longer each time.
 - Someone at the host gets to allow or deny each connection, unless that is switched off.
+- Listing files is a separate permission that is off by default, is confirmed
+  in a system dialog, only ever works for a computer that has control, and
+  can be taken back in the middle of a session. It reads names, never
+  contents, and refuses any path that is not on the computer's own disks.
 - Every computer connects with a certificate of its own, and an Operator is
   remembered by that certificate's fingerprint, not by its name or address. It
   cannot be borrowed without the private key, which is kept in the OS

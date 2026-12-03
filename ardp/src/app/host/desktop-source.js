@@ -5,6 +5,7 @@ const { Source, SourceStream } = require('../../host/source');
 const { ArdpError } = require('../../protocol/errors');
 const { Encoder } = require('./encoder');
 const quality = require('./quality');
+const { listFolder } = require('../../host/files');
 
 const MAX_CLIPBOARD = 1024 * 1024;
 
@@ -20,11 +21,12 @@ function inputRect(display) {
 }
 
 class DesktopSource extends Source {
-  constructor({ name, input, allowControl }) {
+  constructor({ name, input, allowControl, allowFiles }) {
     super();
     this.name = name;
     this.input = input;
     this.allowControl = allowControl || (() => true);
+    this.allowFiles = allowFiles || (() => false);
     this.active = null;
   }
 
@@ -92,6 +94,7 @@ class DesktopStream extends SourceStream {
       width: size.width,
       height: size.height,
       control,
+      files: control && source.allowFiles(),
       actions: [],
     };
     this.rect = inputRect(display);
@@ -177,6 +180,12 @@ class DesktopStream extends SourceStream {
       default:
         break;
     }
+  }
+
+  // asked again every time, so unticking the box takes effect in the middle of a session
+  async files(path) {
+    if (this.closed || !this.info.control || !this.source.allowFiles()) throw new ArdpError('denied', 'That computer does not show its files.');
+    return listFolder(path);
   }
 
   clipboard(text) {

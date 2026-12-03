@@ -533,3 +533,98 @@ test('a client the host already trusts is not asked about, or told to wait', asy
   assert.deepEqual(await open(), ['approval']);
   assert.equal(asked, 1);
 });
+
+test('a client with control can look through folders, and only then', async (t) => {
+  const { port, host, source } = await startHost(t);
+  const asked = [];
+  const shelf = { path: '/home/someone', parent: '/home', sep: '/', entries: [{ name: 'notes.txt', kind: 'file', size: 5, modified: 1 }], truncated: false };
+  const give = (stream, answer) => {
+    stream.files = async (path) => {
+      asked.push(path);
+      await sleep(60);
+      return answer(path);
+    };
+  };
+
+  // a source that has no files to show says no, whoever asks
+  const plain = client(port);
+  await plain.connect();
+  await plain.open({});
+  assert.deepEqual(await plain.listFiles('/'), { id: 1, error: 'denied' });
+  plain.close();
+  await sleep(30);
+
+  // watching is not enough
+  const watcher = client(port);
+  await watcher.connect();
+  await watcher.open({ viewOnly: true });
+  give(source.streams.at(-1), () => shelf);
+  assert.equal((await watcher.listFiles('/home/someone')).error, 'denied');
+  assert.deepEqual(asked, []);
+  watcher.close();
+  await sleep(30);
+
+  const c = client(port);
+  await c.connect();
+  await c.open({});
+  const stream = source.streams.at(-1);
+  give(stream, () => shelf);
+  assert.equal(host.list()[0].files, false);
+  const [first, second] = await Promise.all([c.listFiles('/home/someone'), c.listFiles('/etc')]);
+  assert.deepEqual({ ...first, id: 0 }, { id: 0, ...shelf });
+  assert.equal(second.error, 'busy', 'one folder at a time');
+  assert.deepEqual(asked, ['/home/someone']);
+  assert.equal(host.list()[0].files, true, 'the host notes that folders were looked at');
+
+  // what went wrong is a word of ours; the host's own wording and paths stay there
+  give(stream, () => {
+    throw new ArdpError('not_allowed', 'C:\\Users\\rohan\\private is closed');
+  });
+  assert.deepEqual(await c.listFiles('/root'), { id: 3, error: 'not_allowed' });
+  give(stream, () => {
+    throw new Error('EIO reading /Users/rohan/x');
+  });
+  assert.deepEqual(await c.listFiles('/broken'), { id: 4, error: 'unavailable' });
+  give(stream, () => {
+    throw new ArdpError('Not A Code', 'x');
+  });
+  assert.equal((await c.listFiles('/odd')).error, 'unavailable');
+
+  // a question that is not a string is read as "where do I start"
+  give(stream, (path) => ({ ...shelf, path }));
+  c.channel.sendJson(wire.T.FILES, { id: 77, path: { evil: true } });
+  await sleep(150);
+  assert.equal(asked.at(-1), '');
+  c.close();
+});
+
+test('folders are asked for in one direction only', async (t) => {
+  const { port, host } = await startHost(t);
+
+  // a host that asks the client for its folders is hung up on
+  const c = client(port);
+  await c.connect();
+  await c.open({});
+  const closed = new Promise((resolve) => c.once('close', resolve));
+  [...host.connections][0].channel.sendJson(wire.T.FILES, { id: 1, path: 'C:\\Users' });
+  assert.equal((await closed).code, 'bad_protocol');
+
+  // and a client cannot hand the host a listing
+  const d = client(port);
+  await d.connect();
+  await d.open({});
+  const gone = new Promise((resolve) => d.once('close', resolve));
+  d.channel.sendJson(wire.T.FILE_LIST, { id: 1, entries: [] });
+  assert.equal((await gone).code, 'bad_protocol');
+
+  // a question still open when the connection goes is answered with why
+  const e = client(port);
+  await e.connect();
+  await e.open({});
+  const waiting = e.listFiles('/').then(
+    () => null,
+    (err) => err.code,
+  );
+  host.disconnect();
+  assert.equal(await waiting, 'kicked');
+});

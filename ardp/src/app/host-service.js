@@ -73,6 +73,8 @@ class HostService extends EventEmitter {
       input: this.input,
       // without the system's say-so the pointer would not move, so such a session only watches
       allowControl: () => this.config.data.host.allowControl !== false && permissions.status().control,
+      // off unless someone here turned it on: unlike the pointer, it leaves nothing to see on this screen
+      allowFiles: () => this.config.data.host.allowFiles === true,
     });
     const options = {
       identity: this.identity,
@@ -117,6 +119,7 @@ class HostService extends EventEmitter {
       listening: !!(this.host && this.host.listening),
       port: settings.port,
       allowControl: settings.allowControl !== false,
+      allowFiles: settings.allowFiles === true,
       askFirst: settings.askFirst !== false,
       canControl: !!this.input && permissions.status().control,
       permissions: permissions.status(),
@@ -153,6 +156,13 @@ class HostService extends EventEmitter {
     this.config.data.host.allowControl = !!allow;
     this.config.save();
     if (this.host) this.host.disconnect(undefined, 'kicked');
+    this._changed();
+  }
+
+  // no reconnecting needed either way: the host looks at this for every folder asked for
+  setAllowFiles(allow) {
+    this.config.data.host.allowFiles = allow === true;
+    this.config.save();
     this._changed();
   }
 

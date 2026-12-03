@@ -29,6 +29,8 @@ class ArdpClient extends EventEmitter {
     this._closed = false;
     this._connected = false;
     this._reason = null;
+    this._lists = new Map();
+    this._nextList = 0;
   }
 
   get rtt() {
@@ -132,6 +134,21 @@ class ArdpClient extends EventEmitter {
 
   sendAction(action) {
     if (this.channel && !this._closed) this.channel.sendJson(T.ACTION, { action });
+  }
+
+  // the names in one folder of the computer this is connected to. the host has no such question to ask
+  listFiles(path) {
+    if (!this._connected || this._closed) return Promise.reject(new ArdpError('closed', 'Not connected.'));
+    this._nextList = (this._nextList % 0x7fffffff) + 1;
+    const id = this._nextList;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._lists.delete(id);
+        reject(new ArdpError('timeout', 'The other computer did not answer.'));
+      }, 10000);
+      this._lists.set(id, { resolve, reject, timer });
+      this.channel.sendJson(T.FILES, { id, path: String(path || '') });
+    });
   }
 
   sendClipboard(text) {
@@ -246,6 +263,14 @@ class ArdpClient extends EventEmitter {
       case T.CLIPBOARD:
         if (typeof msg.text === 'string') this.emit('clipboard', msg.text);
         break;
+      case T.FILE_LIST: {
+        const asked = this._lists.get(msg.id);
+        if (!asked) break;
+        this._lists.delete(msg.id);
+        clearTimeout(asked.timer);
+        asked.resolve(msg);
+        break;
+      }
       default:
         break;
     }
@@ -258,6 +283,11 @@ class ArdpClient extends EventEmitter {
     const waiter = this._waiter;
     this._waiter = null;
     if (waiter) waiter.reject(reason);
+    for (const asked of this._lists.values()) {
+      clearTimeout(asked.timer);
+      asked.reject(reason);
+    }
+    this._lists.clear();
     if (this._connected) this.emit('close', { code: reason.code, message: reason.message });
   }
 }

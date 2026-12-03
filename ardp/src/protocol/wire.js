@@ -30,12 +30,14 @@ const T = Object.freeze({
 
   // 0x60-0x7f is arp's: things a source can do besides showing a screen
   ACTION: 0x60,
+  FILES: 0x61,
+  FILE_LIST: 0x62,
 });
 
 // a connection has a direction and keeps it: the client asks and steers, the host shows.
 // a message that belongs to the other role ends the connection
-const FROM_CLIENT = new Set([T.HELLO, T.AUTH, T.OPEN, T.VIDEO_KEY, T.VIDEO_ACK, T.INPUT, T.ACTION]);
-const FROM_HOST = new Set([T.CHALLENGE, T.WELCOME, T.OPENED, T.WAIT, T.VIDEO_CONFIG, T.VIDEO_FRAME]);
+const FROM_CLIENT = new Set([T.HELLO, T.AUTH, T.OPEN, T.VIDEO_KEY, T.VIDEO_ACK, T.INPUT, T.ACTION, T.FILES]);
+const FROM_HOST = new Set([T.CHALLENGE, T.WELCOME, T.OPENED, T.WAIT, T.VIDEO_CONFIG, T.VIDEO_FRAME, T.FILE_LIST]);
 
 const EMPTY = Buffer.alloc(0);
 

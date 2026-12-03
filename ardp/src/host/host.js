@@ -177,6 +177,9 @@ class HostSession {
     this._asking = null;
     this._flowTimer = null;
     this._auth = null;
+    this._listing = false;
+    this._listedAt = 0;
+    this.listed = false;
 
     this.socket = socket;
     this.channel = new Channel(socket, { limit: LIMIT_STRANGER });
@@ -196,6 +199,8 @@ class HostSession {
       streaming: !!this.stream,
       control: !!(this.stream && this.stream.info.control),
       source: this.stream ? this.stream.info.source : null,
+      // looking through folders leaves no trace on the screen, so it is noted here
+      files: this.listed,
     };
   }
 
@@ -328,9 +333,42 @@ class HostSession {
         if (typeof action === 'string' && action.length <= 32) this.stream.action(action);
         return;
       }
+      case T.FILES:
+        this._files(wire.parseJson(payload)).catch(() => {});
+        return;
       // unknown types are skipped so newer clients still work
       default:
         return;
+    }
+  }
+
+  // a client that has control may look through this computer's folders: names only,
+  // one folder at a time, and only where the source says it may
+  async _files(msg) {
+    const id = Number.isInteger(msg.id) && msg.id >= 0 && msg.id <= 0x7fffffff ? msg.id : 0;
+    const reply = (body) => {
+      if (!this.channel.closed) this.channel.sendJson(T.FILE_LIST, { id, ...body });
+    };
+    const stream = this.stream;
+    if (!stream || !stream.info.control || typeof stream.files !== 'function') return reply({ error: 'denied' });
+    if (this._listing) return reply({ error: 'busy' });
+    this._listing = true;
+    try {
+      // one at a time and never in a tight loop: a disk is slower than a network
+      const pause = 40 - (Date.now() - this._listedAt);
+      if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+      const listing = await stream.files(typeof msg.path === 'string' ? msg.path : '');
+      this._listedAt = Date.now();
+      reply(listing);
+      if (!this.listed) {
+        this.listed = true;
+        this.host.emit('stream', this.summary());
+      }
+    } catch (err) {
+      this._listedAt = Date.now();
+      reply({ error: err instanceof ArdpError && /^[a-z_]{1,32}$/.test(err.code) ? err.code : 'unavailable' });
+    } finally {
+      this._listing = false;
     }
   }
 

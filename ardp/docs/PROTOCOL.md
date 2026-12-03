@@ -21,7 +21,7 @@ Every message, in both directions:
 
 An empty payload is read as `{}`. Unknown message types and unknown JSON members are ignored, so either side can be newer than the other.
 
-**A connection has one direction.** The side that connected is the client for as long as the connection lives, and the other side is the host. A message marked C → H below may only come from the client, and one marked H → C only from the host. A client that receives a C → H message (HELLO, AUTH, OPEN, VIDEO_KEY, VIDEO_ACK, INPUT, ACTION) and a host that receives an H → C message (CHALLENGE, WELCOME, OPENED, WAIT, VIDEO_CONFIG, VIDEO_FRAME) must answer `ERROR bad_protocol` and close. There is no message that swaps the roles, and none may be added: a host must never be able to see or steer the computer that connected to it.
+**A connection has one direction.** The side that connected is the client for as long as the connection lives, and the other side is the host. A message marked C → H below may only come from the client, and one marked H → C only from the host. A client that receives a C → H message (HELLO, AUTH, OPEN, VIDEO_KEY, VIDEO_ACK, INPUT, ACTION, FILES) and a host that receives an H → C message (CHALLENGE, WELCOME, OPENED, WAIT, VIDEO_CONFIG, VIDEO_FRAME, FILE_LIST) must answer `ERROR bad_protocol` and close. There is no message that swaps the roles, and none may be added: a host must never be able to see or steer the computer that connected to it.
 
 ## Messages
 
@@ -33,7 +33,7 @@ An empty payload is read as `{}`. Unknown message types and unknown JSON members
 | `0x04` | WELCOME | H → C | `{ proof, sources: [Source] }` |
 | `0x05` | ERROR | both | `{ code, message }`; the sender closes afterwards |
 | `0x10` | OPEN | C → H | `{ source?, display?, codecs: [family], quality, viewOnly }` |
-| `0x11` | OPENED | H → C | `{ source, kind, name, display, width, height, control, actions }` |
+| `0x11` | OPENED | H → C | `{ source, kind, name, display, width, height, control, files, actions }` |
 | `0x12` | CLOSE | both | `{ reason }`; the sender closes afterwards |
 | `0x13` | WAIT | H → C | `{ for: "approval" }`; OPENED will take a while |
 | `0x20` | VIDEO_CONFIG | H → C | `{ codec, width, height, description? }` |
@@ -45,6 +45,8 @@ An empty payload is read as `{}`. Unknown message types and unknown JSON members
 | `0x50` | PING | both | `{ t }` |
 | `0x51` | PONG | both | the PING payload, unchanged |
 | `0x60` | ACTION | C → H | `{ action }`; one of the names in `OPENED.actions` |
+| `0x61` | FILES | C → H | `{ id, path }`; asks what is in one folder of the host |
+| `0x62` | FILE_LIST | H → C | `{ id, path, parent, sep, entries, truncated }` or `{ id, error }` |
 | `0x61`–`0x7F` | reserved | | more of ARP |
 
 `nonce`, `salt` and `proof` are base64. `Source` is `{ id, kind: "desktop" | "vm", name, state?, displays: [{ id, name, width, height, primary }] }`. Display ids are strings. A virtual machine has a `state`: `stopped`, `starting`, `running` or `stopping`.
@@ -96,7 +98,7 @@ ARDP is meant to be reachable over a network you do not trust. Every byte after 
 
 - The first connection to a host is trust on first use. The fingerprint is not checked against anything yet; what makes that connection safe is the code proof, which is exactly as strong as the code. A short code somebody chose by hand weakens everything in this section.
 - There is no forward secrecy beyond what TLS gives, and no end-to-end layer above TLS: the two ends are the only parties, so there is nothing in between for one to protect against.
-- A computer that has the code and is let in sees the screen and, unless the host only allows watching, has the pointer and keyboard of whoever is logged in. The protocol has no finer permission than view or control.
+- A computer that has the code and is let in sees the screen and, unless the host only allows watching, has the pointer and keyboard of whoever is logged in. Where the host allows it, a client with control can also read the names, sizes and dates of every file the logged-in account can see, though not their contents. The protocol has no finer permission than view, control, and control with files.
 - Denial of service: someone who can reach the port can occupy connection slots (16 in all, 4 per address) and get an address locked out by guessing from it.
 - Anything already on either computer. Malware on the host can read the code from the running app; on the client it can watch the session.
 
@@ -153,6 +155,33 @@ Each INPUT message is one event:
 | `{ t: "release" }` | release every key and button this session holds |
 
 `x` and `y` run from 0 to 1 across the remote display, left to right and top to bottom. Keys name the physical key; the host's keyboard layout decides the character. A repeated `down` is an auto-repeat. The host validates every event and drops what it does not recognise. When a session ends, the host releases whatever that session was holding.
+
+## Files
+
+A client that was given control may ask what is in a folder of the host. There is no such question in the other direction.
+
+`FILES { id, path }` names one folder by its full path as the host writes it. An empty `path` asks where to start: the host answers with its disks (`C:\`, `D:\`) on Windows and with `/` elsewhere. `id` is any integer from 0 to 2³¹ − 1 and comes back in the answer.
+
+`FILE_LIST { id, path, parent, sep, entries, truncated }` is the answer:
+
+| Member | Meaning |
+| --- | --- |
+| `path` | the folder that was read, tidied and with links followed; empty for the list of disks |
+| `parent` | the folder above it; an empty string at the top of a disk, absent for the list of disks |
+| `sep` | `\` or `/`: what the host puts between a folder and a name. A client makes the path of an entry as `path + sep + name`, or takes `name` alone when `path` is empty |
+| `entries` | at most 5000 of `{ name, kind, size, modified }`, folders first and then by name. `kind` is `folder`, `file`, `link`, `drive` or `other`; `size` is in bytes for a file; `modified` is milliseconds since 1970. Either number may be null |
+| `truncated` | true when the folder held more than was sent |
+
+When the folder cannot be shown the answer is `FILE_LIST { id, error }` with one of `denied`, `busy`, `no_such_folder`, `not_a_folder`, `not_allowed`, `unavailable`. It carries no text.
+
+Rules for a host:
+
+- It answers `denied` unless the session has `control`, the source has files to show, and its user has switched file listing on. The switch is off until someone turns it on, and it is looked at for every FILES, so turning it off works in the middle of a session.
+- A path must be absolute and on a disk of the host itself. On Windows that means a drive letter; `\\server\share`, `\\?\` and `\\.\` forms and a second colon are refused, because a network path would make the host sign in to a server the client picked. The path is tidied, links are followed, and the place a link leads to is checked the same way.
+- It reads one folder at a time for a client, answers `busy` to a second FILES that arrives meanwhile, and leaves at least 40 ms between two listings.
+- It sends names, kinds, sizes and dates. Nothing in the protocol opens, copies, changes or deletes a file.
+
+A client treats every member of a listing as data from a stranger, and shows names as plain text.
 
 ## Liveness
 

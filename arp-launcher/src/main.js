@@ -558,6 +558,19 @@ function main() {
       try {
         if (typeof change.enabled === 'boolean') await hostService.setEnabled(change.enabled);
         if (typeof change.allowControl === 'boolean') hostService.setAllowControl(change.allowControl);
+        if (change.allowFiles === false) hostService.setAllowFiles(false);
+        if (change.allowFiles === true && !hostService.state().allowFiles) {
+          const { response } = quiet
+            ? { response: 0 }
+            : await ask(windows.rdp, {
+                type: 'warning',
+                message: 'Let connected computers see the files on this computer?',
+                detail:
+                  'A computer that has control will be able to look through every folder this account can, without anything showing on this screen. It sees names, sizes and dates. It cannot open, copy or change a file this way.',
+                buttons: ['Let them', 'Cancel'],
+              });
+          if (response === 0) hostService.setAllowFiles(true);
+        }
         if (change.askFirst === true) hostService.setAskFirst(true);
         if (change.askFirst === false && hostService.state().askFirst) {
           // lowering the guard is confirmed here, where a web page cannot click
