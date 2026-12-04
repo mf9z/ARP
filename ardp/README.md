@@ -62,7 +62,7 @@ studio-pc               a name works too
 | in a session        | what it does |
 |---------------------|--------------|
 | **Take control**    | the button in the title bar. Click it to use your mouse and keyboard on the other computer; it turns blue and reads **Controlling**. Click again to go back to watching |
-| **Files**           | the button next to it. Opens a list of the folders on the other computer: names, sizes and dates. Double-click a folder to go in, **Up** or Backspace to go out |
+| **Files**           | the button next to it. Opens a file manager with this computer on the left and the other one on the right, to copy between them and to rename, move and delete |
 | click the penguin   | window menu: full screen, view only, switch display, send the Windows key, disconnect |
 | `Ctrl+Alt+Enter`    | full screen. The title bar hides; rest the pointer on the top edge to get it back |
 | copy / paste        | text copied on one side can be pasted on the other |
@@ -76,15 +76,36 @@ sitting at.
 
 ### Files
 
-**Files** in a session's title bar lists the folders of the computer you are
-connected to. It only looks: nothing is opened, copied or changed.
+**Files** in a session's title bar opens a window with two lists: this
+computer on the left, the one you are connected to on the right.
 
-It is off on every computer until someone there ticks **Let them see the files
-on this computer** under **This computer** and confirms it, and it needs
-control of that computer as well. Unlike the pointer, looking through folders
+| to                         | do this |
+|----------------------------|---------|
+| go into a folder           | double-click it, or Enter. **Up** or Backspace goes out, F5 reads it again |
+| copy to the other side     | pick files or folders and press **Copy across**, or drag them over |
+| copy in from your desktop  | drop the files on either list |
+| move within one side       | drag onto a folder in the same list |
+| make a folder, rename      | **New folder**, **Rename** or F2 |
+| delete                     | **Delete** or the Delete key. You are asked first |
+
+A copy never replaces anything: where the name is taken the new one becomes
+`name (2)`. Whole folders go across with what is in them; links are left
+out. **Stop** ends a copy and keeps what already arrived. What you delete goes
+to the Recycle Bin or Trash of the computer it was on.
+
+It is off on every computer until someone there ticks **Let them use the
+files on this computer** under **This computer** and confirms it, and it needs
+control of that computer as well. Unlike the pointer, working with files
 shows nothing on the other computer's screen, so its list of connected
-computers says **looked at files** next to anyone who did. Network shares are
-not listed, only that computer's own disks. In private mode the list is closed.
+computers says **looked at files**, **copied files** or **changed files** next
+to anyone who did. Network shares are not reachable, only that computer's own
+disks. In private mode it still works: the account name in a path and the
+names of computers are covered, and such a name cannot be renamed.
+
+Connected to a virtual machine, the right side is the inside of that VM. A VM
+on your own computer needs no switch. From another computer it follows the
+same switch as that computer's own files. What is deleted in a VM is gone for
+good. See [arp-vm](../arp-vm#files-inside-a-vm) for what the guest needs.
 
 ### Operators
 
@@ -105,7 +126,8 @@ can make yourself an Operator from where you are sitting.
 
 If the other computer has a virtual machine running you're asked which to
 open, the main PC or the VM. You can also type `192.168.1.20/vm:name`, which
-switches the VM on if it is off. A VM running on this computer is listed under
+switches the VM on if it is off. That name is the one the VM was made with,
+in small letters with dashes; renaming the VM later does not change it. A VM running on this computer is listed under
 **Running on this computer** with an **Open** button. A VM's window menu gets
 **Send Ctrl+Alt+Del**, **Restart** and **Shut down**.
 
@@ -137,10 +159,13 @@ passes so text ends up sharp. The wire format is in
 - A host's identity is remembered. If it changes you're asked before going on.
 - Five wrong codes lock that address out, for longer each time.
 - Someone at the host gets to allow or deny each connection, unless that is switched off.
-- Listing files is a separate permission that is off by default, is confirmed
-  in a system dialog, only ever works for a computer that has control, and
-  can be taken back in the middle of a session. It reads names, never
-  contents, and refuses any path that is not on the computer's own disks.
+- Files are a separate permission that is off by default, is confirmed in a
+  system dialog, only ever works for a computer that has control, and can be
+  taken back in the middle of a session. With it the other computer can read,
+  add, rename, move and delete what the signed-in account can, so give it the
+  way you would hand over the keyboard. It never replaces a file, deletes go
+  to the bin, any path that is not on the computer's own disks is refused,
+  and the host shows who looked, copied or changed.
 - Every computer connects with a certificate of its own, and an Operator is
   remembered by that certificate's fingerprint, not by its name or address. It
   cannot be borrowed without the private key, which is kept in the OS

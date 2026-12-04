@@ -3,6 +3,8 @@
 (async () => {
   const api = window.ardp;
   const $ = (id) => document.getElementById(id);
+  // what a connected computer did with this one's files, as its line in the list says it
+  const FILES = { looked: ', looked at files', copied: ', copied files', changed: ', changed files' };
   const body = document.body;
 
   let state = await api.state();
@@ -332,7 +334,7 @@
         const li = document.createElement('li');
         const who = document.createElement('span');
         who.className = 'who';
-        who.textContent = `${s.name || 'Unknown'}${s.address ? ` (${s.address})` : ''} - ${s.control ? 'controlling' : 'watching'}${s.operator ? ', operator' : ''}${s.files ? ', looked at files' : ''}`;
+        who.textContent = `${s.name || 'Unknown'}${s.address ? ` (${s.address})` : ''} - ${s.control ? 'controlling' : 'watching'}${s.operator ? ', operator' : ''}${Object.hasOwn(FILES, s.files) ? FILES[s.files] : ''}`;
         li.append(who);
         // a computer that showed an identity of its own can be let in unasked from now on
         if (s.known && !s.operator) {

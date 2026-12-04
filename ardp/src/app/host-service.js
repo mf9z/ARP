@@ -30,8 +30,10 @@ function localAddresses() {
 }
 
 class HostService extends EventEmitter {
-  constructor({ config, dir, version, extraSources, approve }) {
+  constructor({ config, dir, version, extraSources, approve, bin = true }) {
     super();
+    // whether what a connected computer deletes goes to the bin. only a test run says no
+    this.bin = bin;
     this.config = config;
     this.extraSources = extraSources || (() => []);
     this.approve = approve || null;
@@ -75,6 +77,7 @@ class HostService extends EventEmitter {
       allowControl: () => this.config.data.host.allowControl !== false && permissions.status().control,
       // off unless someone here turned it on: unlike the pointer, it leaves nothing to see on this screen
       allowFiles: () => this.config.data.host.allowFiles === true,
+      bin: this.bin,
     });
     const options = {
       identity: this.identity,

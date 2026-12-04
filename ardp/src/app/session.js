@@ -2,40 +2,18 @@
 
 const path = require('path');
 const { EventEmitter } = require('events');
-const { BrowserWindow, screen, clipboard } = require('electron');
+const { BrowserWindow, screen, clipboard, shell } = require('electron');
 const product = require('../common/product');
 const { describe } = require('../common/messages');
 const { formatAddress } = require('../common/address');
+const { LocalShelf, RemoteShelf } = require('./shelves');
+const { openFiles } = require('./files-window');
 
 const TITLE_H = 32;
 const BORDER = 2;
 const MAX_CLIPBOARD = 1024 * 1024;
 
 const side = (n) => (Number.isInteger(n) && n >= 16 && n <= 16384 ? n : 0);
-
-const KINDS = ['folder', 'file', 'link', 'drive'];
-
-// a folder's contents as the host reported them: also data from the network
-function tidyListing(raw) {
-  if (!raw || typeof raw !== 'object') return { error: 'unavailable' };
-  if (raw.error !== undefined) return { error: typeof raw.error === 'string' && /^[a-z_]{1,32}$/.test(raw.error) ? raw.error : 'unavailable' };
-  const entries = (Array.isArray(raw.entries) ? raw.entries : [])
-    .slice(0, 5000)
-    .filter((e) => e && typeof e === 'object' && typeof e.name === 'string' && e.name && e.name.length <= 255)
-    .map((e) => ({
-      name: e.name,
-      kind: KINDS.includes(e.kind) ? e.kind : 'other',
-      size: Number.isFinite(e.size) && e.size >= 0 ? e.size : null,
-      modified: Number.isFinite(e.modified) ? e.modified : null,
-    }));
-  return {
-    path: typeof raw.path === 'string' ? raw.path.slice(0, 1024) : '',
-    parent: typeof raw.parent === 'string' ? raw.parent.slice(0, 1024) : null,
-    sep: raw.sep === '\\' ? '\\' : '/',
-    entries,
-    truncated: raw.truncated === true,
-  };
-}
 
 // what the host says about the stream is data from the network: keep only what makes sense
 function tidy(opened) {
@@ -142,7 +120,7 @@ class Session extends EventEmitter {
       if (this.client && this._control() && typeof name === 'string') this.client.sendAction(name);
     });
     ipc.on('session:files', () => {
-      if (this.opened && this.opened.kind !== 'vm' && !this._hide()) this.openFiles();
+      if (this.opened) this.openFiles();
     });
     ipc.on('session:display', (_e, id) => {
       if (typeof id !== 'string' || id === this.options.display) return;
@@ -207,8 +185,12 @@ class Session extends EventEmitter {
     if (this.win.isDestroyed()) return;
     this.win.setTitle(this.title());
     this.send('session:title', this.title());
-    // folder names say a lot about whose computer it is, so the list goes away in private mode
-    if (this._hide() && this.files && !this.files.isDestroyed()) this.files.close();
+    // the files window starts over, so everything in it reads the way it should now
+    if (this.files && !this.files.isDestroyed()) {
+      this._theirs.name = this._filesName();
+      this.files.setTitle(this._filesTitle());
+      this.files.webContents.reload();
+    }
     if (this.opened) this._announce();
     if (this._notice && !(this.opened && this._live)) this.send(this._notice[0], this._notice[1]());
   }
@@ -342,57 +324,49 @@ class Session extends EventEmitter {
     });
   }
 
-  // a window for looking through the other computer's folders. it belongs to this
-  // session and goes when the session does
+  // a window for this computer's files next to the other side's, to look through both and
+  // copy between them. the other side is the computer this session shows, or the inside of
+  // the virtual machine it shows. it belongs to this session and goes when the session does
   openFiles() {
     if (this.files && !this.files.isDestroyed()) {
       if (!this.quiet) this.files.show();
       return this.files;
     }
-    const files = new BrowserWindow({
-      width: 620,
-      height: 470,
-      minWidth: 420,
-      minHeight: 280,
-      show: false,
-      frame: false,
-      backgroundColor: '#f0f0f0',
-      title: this._filesTitle(),
-      icon: this.icon,
+    this._theirs = new RemoteShelf(this._filesName(), () => (this.opened ? this.client : null), this._inVm() ? { bin: 'It is deleted for good. ARP cannot reach a bin inside a virtual machine.' } : {});
+    const files = openFiles({
       parent: this.win,
-      fullscreenable: false,
-      webPreferences: { preload: path.join(__dirname, 'preload', 'files.js'), contextIsolation: true, sandbox: true, spellcheck: false },
+      icon: this.icon,
+      quiet: this.quiet,
+      title: () => this._filesTitle(),
+      shelves: {
+        left: new LocalShelf({ trash: (file) => shell.trashItem(file) }),
+        right: this._theirs,
+      },
+      // private mode leaves the files where they are and covers whose they are: the account
+      // name in a path, a computer's name, an address
+      mask: (text) => (this._hide() ? this.privacy.scrub(text) : text),
     });
     this.files = files;
-    files.removeMenu();
-    const ipc = files.webContents.ipc;
-    ipc.handle('files:about', () => ({ title: this._filesTitle() }));
-    ipc.handle('files:list', (_e, target) => this._list(target));
-    const state = () => {
-      if (!files.isDestroyed()) files.webContents.send('window:state', { maximized: files.isMaximized(), fullscreen: false, focused: files.isFocused() });
-    };
-    for (const event of ['focus', 'blur', 'maximize', 'unmaximize']) files.on(event, state);
-    if (!this.quiet) files.once('ready-to-show', () => files.show());
     files.on('closed', () => {
       if (this.files === files) this.files = null;
     });
-    files.loadFile(path.join(__dirname, 'ui', 'files.html'));
     return files;
   }
 
-  _filesTitle() {
-    return `Files on ${this._hide() ? 'the other computer' : this.remoteName}`;
+  _inVm() {
+    return !!this.opened && this.opened.kind === 'vm';
   }
 
-  async _list(target) {
-    if (this._hide()) return { error: 'private' };
-    if (!this.client || !this.opened) return { error: 'closed' };
-    try {
-      return tidyListing(await this.client.listFiles(typeof target === 'string' ? target.slice(0, 1024) : ''));
-    } catch (err) {
-      return { error: typeof err.code === 'string' && /^[a-z_]{1,32}$/.test(err.code) ? err.code : 'lost' };
-    }
+  _filesName() {
+    if (this._inVm()) return this._hide() ? 'The virtual machine' : this.opened.name || 'The virtual machine';
+    return this._hide() ? 'The other computer' : this.remoteName;
   }
+
+  _filesTitle() {
+    const name = this._filesName();
+    return this._inVm() ? `Files in ${name === 'The virtual machine' ? 'the virtual machine' : name}` : `Files on ${name === 'The other computer' ? 'the other computer' : name}`;
+  }
+
 
   _fit(remoteWidth, remoteHeight) {
     this._fitted = true;

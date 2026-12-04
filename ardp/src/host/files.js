@@ -7,6 +7,8 @@ const { ArdpError } = require('../protocol/errors');
 const MAX_ENTRIES = 5000;
 const MAX_PATH = 1024;
 const AT_ONCE = 48;
+// the most of a file that is read or written in one go
+const PIECE = 1024 * 1024;
 
 const refuse = (code, text) => new ArdpError(code, text);
 
@@ -31,7 +33,12 @@ function normalise(target, platform = process.platform) {
 
 const failure = (err) => {
   if (err instanceof ArdpError) return err;
-  if (err.code === 'ENOENT') return refuse('no_such_folder', 'That folder is not there any more.');
+  if (err.code === 'ENOENT') return refuse('no_such_folder', 'That is not there any more.');
+  if (err.code === 'EEXIST') return refuse('exists', 'Something with that name is already there.');
+  if (err.code === 'ENOSPC') return refuse('no_room', 'That disk is full.');
+  if (err.code === 'EISDIR') return refuse('not_a_file', 'That is a folder, not a file.');
+  if (err.code === 'EXDEV') return refuse('other_disk', 'That is on another disk. Copy it instead.');
+  if (err.code === 'EBUSY') return refuse('in_use', 'That is in use.');
   if (err.code === 'ENOTDIR') return refuse('not_a_folder', 'That is a file, not a folder.');
   if (err.code === 'EACCES' || err.code === 'EPERM') return refuse('not_allowed', 'That folder is closed to the account signed in there.');
   return refuse('unavailable', 'That folder could not be read.');
@@ -105,4 +112,132 @@ async function listFolder(target, { platform = process.platform, max = MAX_ENTRI
   }
 }
 
-module.exports = { listFolder, normalise, MAX_ENTRIES };
+// a name for something on a disk. what a system would refuse, or read as something else, is turned away
+function leaf(name, platform = process.platform) {
+  const bad = () => refuse('bad_name', 'That name cannot be used.');
+  if (typeof name !== 'string' || !name || name.length > 255 || name === '.' || name === '..' || /[\0/]/.test(name)) throw bad();
+  if (platform === 'win32' && (/[<>:"\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name))) throw bad();
+  return name;
+}
+
+// where something is, or is about to be. its folder is followed to where that really is and
+// its own name is taken as written, so a link is moved or removed itself, not what it leads to
+async function place(target, platform) {
+  const path = platform === 'win32' ? nodePath.win32 : nodePath.posix;
+  const wanted = normalise(target, platform);
+  if (!path.basename(wanted) || path.dirname(wanted) === wanted) throw refuse('denied', 'A whole disk cannot be changed.');
+  const name = leaf(path.basename(wanted), platform);
+  const folder = normalise(await fs.promises.realpath(path.dirname(wanted)), platform);
+  return path.join(folder, name);
+}
+
+const there = (file) =>
+  fs.promises.lstat(file).then(
+    () => true,
+    () => false,
+  );
+
+async function makeFolder(target, { platform = process.platform } = {}) {
+  try {
+    const at = await place(target, platform);
+    await fs.promises.mkdir(at);
+    return { path: at };
+  } catch (err) {
+    throw failure(err);
+  }
+}
+
+// a new name, another folder, or both. never onto something that is already there
+async function move(from, to, { platform = process.platform } = {}) {
+  try {
+    const source = await place(from, platform);
+    const target = await place(to, platform);
+    // the same thing spelled in other capitals is a rename, where capitals do not tell names apart
+    const same = source === target || (platform !== 'linux' && source.toLowerCase() === target.toLowerCase());
+    if (!same && (await there(target))) throw refuse('exists', 'Something with that name is already there.');
+    await fs.promises.rename(source, target);
+    return { path: target };
+  } catch (err) {
+    throw failure(err);
+  }
+}
+
+// with a bin to put it in, it can be taken out again. without one it is gone
+async function remove(target, { platform = process.platform, trash } = {}) {
+  try {
+    const at = await place(target, platform);
+    await fs.promises.lstat(at);
+    if (trash) await trash(at);
+    else await fs.promises.rm(at, { recursive: true });
+    return {};
+  } catch (err) {
+    throw failure(err);
+  }
+}
+
+const whole = (n, max) => Number.isInteger(n) && n >= 0 && n <= max;
+
+// a piece of one file. fewer bytes than were asked for means that was the end of it
+async function readPiece(target, offset, length, { platform = process.platform } = {}) {
+  try {
+    if (!whole(offset, Number.MAX_SAFE_INTEGER) || !whole(length, PIECE) || !length) throw refuse('denied', 'That is not a piece of a file.');
+    const at = normalise(await fs.promises.realpath(normalise(target, platform)), platform);
+    // looked at before it is opened: opening a pipe or a device would wait for ever
+    if (!(await fs.promises.stat(at)).isFile()) throw refuse('not_a_file', 'That is not a file.');
+    const handle = await fs.promises.open(at, 'r');
+    try {
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      return buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    throw failure(err);
+  }
+}
+
+// a file arrives in pieces, in order. the first one makes the file and never replaces one
+// that is there; each later one goes exactly on the end of what has arrived
+async function writePiece(target, offset, bytes, { platform = process.platform } = {}) {
+  try {
+    if (!whole(offset, Number.MAX_SAFE_INTEGER) || !Buffer.isBuffer(bytes) || bytes.length > PIECE) throw refuse('denied', 'That is not a piece of a file.');
+    const at = await place(target, platform);
+    const handle = await fs.promises.open(at, offset === 0 ? 'wx' : 'r+');
+    try {
+      if (offset !== 0) {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size !== offset) throw refuse('bad_offset', 'That file changed while it was being copied.');
+      }
+      if (bytes.length) await handle.write(bytes, 0, bytes.length, offset);
+    } finally {
+      await handle.close();
+    }
+    return { size: offset + bytes.length };
+  } catch (err) {
+    throw failure(err);
+  }
+}
+
+// everything that can be done to files here, by name. the host and the window that shows
+// this computer's own files both go through it
+function work(op, args = {}, { platform = process.platform, trash } = {}) {
+  switch (op) {
+    case 'list':
+      return listFolder(args.path, { platform });
+    case 'read':
+      return readPiece(args.path, args.offset, args.length, { platform });
+    case 'write':
+      return writePiece(args.path, args.offset, args.bytes, { platform });
+    case 'mkdir':
+      return makeFolder(args.path, { platform });
+    case 'rename':
+      return move(args.path, args.to, { platform });
+    case 'remove':
+      return remove(args.path, { platform, trash });
+    default:
+      return Promise.reject(refuse('denied', 'That cannot be done to a file.'));
+  }
+}
+
+module.exports = { listFolder, normalise, leaf, makeFolder, move, remove, readPiece, writePiece, work, MAX_ENTRIES, PIECE };

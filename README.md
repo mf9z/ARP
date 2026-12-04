@@ -113,9 +113,16 @@ Every computer runs the same app.
    asked about again. Untick **Ask me before someone connects** to skip the
    question for everyone, for when nobody is there.
 
-**Files** in the session's title bar lists the folders on the other computer,
-once someone there has ticked **Let them see the files on this computer**. It
-shows names, sizes and dates and changes nothing.
+**Files** in the session's title bar opens a file manager: your computer on
+the left, the other one on the right. Copy files and whole folders across in
+either direction with **Copy across** or by dragging, drop files in from your
+desktop, make folders, rename, move and delete. Nothing is ever replaced: a
+name that is taken gets a number. It works once someone at the other computer
+has ticked **Let them use the files on this computer**.
+
+Connected to a virtual machine, the right side is the inside of the VM's disk
+instead. That needs the QEMU guest agent running in the guest, see
+[arp-vm](arp-vm#files-inside-a-vm).
 
 If the other computer has a virtual machine running you're asked which to
 open, the main PC or the VM. A VM running on your own computer shows up in
@@ -131,6 +138,8 @@ or the folder your account lives in.
 - What you type into the address and access code boxes is dotted out.
 - **This computer** reads Hidden. **Copy** still copies the real address and code.
 - Session title bars, notices, errors and the allow / deny question name nobody.
+- **Files** still works. It covers the account name in a path and calls the
+  other side "the other computer".
 
 It hides what ARP itself shows. It cannot hide what is on the other computer's
 desktop, or what your system shows in its own file dialogs.
@@ -170,7 +179,8 @@ allow each connection.
 What it does not do: there is no relay or NAT traversal, so reaching a computer
 from outside your network means forwarding a port or using a VPN. The first
 connection to a computer trusts its certificate on first use. Anyone who has
-the code and is let in gets the whole desktop, and the names of its files where that is switched on. Nobody outside the project has
+the code and is let in gets the whole desktop, and its files where that is
+switched on. Nobody outside the project has
 audited it. The full list is in the
 [security model](ardp/docs/PROTOCOL.md#security-model).
 

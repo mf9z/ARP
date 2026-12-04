@@ -10,7 +10,17 @@
 | button            | opens |
 |-------------------|-------|
 | Remote desktop    | [ardp](../ardp)'s window: connect to a computer, or let computers connect to this one |
-| Virtual machines  | the VM manager, on top of [arp-vm](../arp-vm): new, open, start, shut down, remove |
+| Virtual machines  | the VM manager, on top of [arp-vm](../arp-vm): new, settings, open, start, shut down, remove |
+
+**Settings...** in the VM manager changes a virtual machine that is off: its
+name, memory, processors and installer, and how big its disk is. A disk can
+be made bigger, not smaller, and the system inside has to be told to use the
+extra room. Taking the installer out is how you stop a finished install from
+starting over.
+
+**Files** in a VM's session window opens the inside of its disk next to your
+own computer, to copy both ways and to rename, move and delete. The guest
+needs the QEMU guest agent for that, see [arp-vm](../arp-vm#files-inside-a-vm).
 
 Under the buttons is **Settings**, with one switch so far:
 

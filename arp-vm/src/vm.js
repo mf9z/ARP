@@ -6,16 +6,18 @@ const { EventEmitter } = require('events');
 const qemu = require('./qemu');
 const { Qmp } = require('./qmp');
 const { VmDisplay } = require('./display');
+const { Agent, GuestFiles, newLine, dropLine, reach } = require('./guest');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const lastLine = (text) => text.trim().split(/\r?\n/).pop() || '';
+const coded = (code, text) => Object.assign(new Error(text || code), { code });
 
 // vnc only looks at the first eight characters of a password
 const screenPassword = () => crypto.randomBytes(6).toString('base64');
 
 // one virtual machine. states: stopped, starting, running, stopping
 class Vm extends EventEmitter {
-  constructor(config, { binary, launcher } = {}) {
+  constructor(config, { binary, launcher, lineWait = 8000 } = {}) {
     super();
     this.config = config;
     this.binary = binary || null;
@@ -29,6 +31,13 @@ class Vm extends EventEmitter {
     this.vncPassword = '';
     // how it is running: a hypervisor's name, or tcg for plain emulation
     this.accel = '';
+    // set while its disk is being worked on
+    this.held = false;
+    // the line to the helper inside the guest, and the files it answers for
+    this.line = null;
+    this.agent = null;
+    this.inside = null;
+    this.lineWait = lineWait;
     this._starting = null;
   }
 
@@ -41,11 +50,12 @@ class Vm extends EventEmitter {
   }
 
   describe() {
-    const { id, name, arch, memory, cpus, iso } = this.config;
-    return { id, name, arch: arch || 'x86_64', memory, cpus, iso: iso || '', state: this.state, error: this.error };
+    const { id, name, arch, memory, cpus, diskGb, iso } = this.config;
+    return { id, name, arch: arch || 'x86_64', memory, cpus, diskGb: diskGb || 0, iso: iso || '', state: this.state, error: this.error };
   }
 
   start() {
+    if (this.held) return Promise.reject(new Error(`${this.name} is being changed. Try again in a moment.`));
     if (this.state === 'running') return Promise.resolve();
     if (this.state === 'stopping') return Promise.reject(new Error(`${this.name} is still shutting down.`));
     if (!this._starting) {
@@ -61,14 +71,23 @@ class Vm extends EventEmitter {
     this._set('starting');
     try {
       const vnc = await qemu.freeVncDisplay();
-      const ways = qemu.accelerators(this.config.arch || 'x86_64');
-      try {
-        await this._launch(vnc, ways);
-      } catch (err) {
-        // the fast way can refuse outright, inside another vm for one. emulation always starts
-        if (ways.length < 2 || err.code === 'ENOENT') throw err;
-        await this._drop();
-        await this._launch(vnc, ['tcg']);
+      let ways = qemu.accelerators(this.config.arch || 'x86_64');
+      let line = true;
+      for (;;) {
+        try {
+          await this._launch(vnc, ways, line);
+          break;
+        } catch (err) {
+          if (err.code === 'ENOENT') throw err;
+          // each new try gives up one thing the last could not have. the fast way can refuse
+          // outright, inside another vm for one, and the line to the guest's helper is an
+          // extra. plain emulation without it always starts
+          if (line && err.code === 'no_channel') line = false;
+          else if (ways.length > 1) ways = ['tcg'];
+          else if (line) line = false;
+          else throw err;
+          await this._drop();
+        }
       }
       this.vncPort = 5900 + vnc;
       this._set('running');
@@ -80,11 +99,13 @@ class Vm extends EventEmitter {
     }
   }
 
-  async _launch(vnc, accel) {
+  async _launch(vnc, accel, wanted) {
     let stderr = '';
+    const line = wanted ? newLine() : null;
+    this.line = line;
     // with a stand-in for qemu there is no firmware to find, and none is read
     const firmware = this.binary ? this.binary.firmware : { code: 'edk2-aarch64-code.fd', vars: '' };
-    const child = this.launcher(qemu.buildArgs(this.config, { vnc, firmware, accel }), this.config.arch || 'x86_64');
+    const child = this.launcher(qemu.buildArgs(this.config, { vnc, firmware, accel, agent: line }), this.config.arch || 'x86_64');
     this.child = child;
     if (child.stderr) {
       child.stderr.on('data', (data) => {
@@ -93,10 +114,21 @@ class Vm extends EventEmitter {
     }
     const died = new Promise((_, reject) => {
       child.once('error', reject);
-      child.once('exit', (code) => reject(new Error(lastLine(stderr) || `qemu exited with code ${code}`)));
+      child.once('exit', (code) => {
+        const said = lastLine(stderr) || `qemu exited with code ${code}`;
+        reject(line && /agent|virtio-serial|virtserialport/i.test(said) ? coded('no_channel', said) : new Error(said));
+      });
     });
     died.catch(() => {});
     child.once('exit', () => this._exited(child));
+
+    if (line) {
+      // on windows qemu does nothing at all until someone holds the other end of the line
+      const reached = reach(line, this.lineWait, () => this.child !== child);
+      reached.catch(() => {});
+      this.agent = new Agent(await Promise.race([reached, died]));
+      this.inside = new GuestFiles(this.agent);
+    }
 
     this.qmp = await Promise.race([Qmp.open(child.stdout, child.stdin), died]).catch(async (err) => {
       // if qemu died, its own last words say more than a closed pipe does
@@ -115,6 +147,7 @@ class Vm extends EventEmitter {
     this.child = null;
     if (this.qmp) this.qmp.close();
     this.qmp = null;
+    this._unline();
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     const gone = new Promise((resolve) => child.once('exit', resolve));
     child.kill();
@@ -154,6 +187,22 @@ class Vm extends EventEmitter {
     return VmDisplay.connect(this.vncPort, { ...options, password: this.vncPassword });
   }
 
+  // work on the files inside the guest: list, read, write, mkdir, rename, remove. it takes
+  // a helper running in there, which a guest only has once it is installed and started
+  files(op, args) {
+    if (this.state !== 'running') return Promise.reject(coded('not_running'));
+    if (!this.inside) return Promise.reject(coded('no_channel'));
+    return this.inside.work(op, args);
+  }
+
+  _unline() {
+    if (this.agent) this.agent.close();
+    this.agent = null;
+    this.inside = null;
+    dropLine(this.line);
+    this.line = null;
+  }
+
   _tell(command) {
     if (this.qmp && !this.qmp.closed) this.qmp.execute(command).catch(() => {});
     else this._kill();
@@ -168,6 +217,7 @@ class Vm extends EventEmitter {
     this.child = null;
     if (this.qmp) this.qmp.close();
     this.qmp = null;
+    this._unline();
     this.vncPort = 0;
     this.vncPassword = '';
     this.accel = '';

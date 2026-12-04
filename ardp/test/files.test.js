@@ -9,8 +9,9 @@ const { listFolder, normalise } = require('../src/host/files');
 
 const win = process.platform === 'win32';
 
+// spelled the way the system spells it: a temp folder can be handed out by its short name
 function tempDir(t) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ardp-files-')));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ardp-files-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -107,4 +108,79 @@ test('a link is followed to where it really leads, and that place is checked too
   const through = await listFolder(path.join(dir, 'shortcut'));
   assert.equal(through.path, path.join(dir, 'real'));
   assert.deepEqual(through.entries.map((e) => e.name), ['inside.txt']);
+});
+
+test('files are copied in pieces, made, renamed and thrown away', async (t) => {
+  const { work, PIECE } = require('../src/host/files');
+  const dir = tempDir(t);
+  const file = path.join(dir, 'movie.bin');
+  const code = (promise) =>
+    promise.then(
+      () => 'done',
+      (err) => err.code,
+    );
+
+  // in: the first piece makes the file, each later one goes exactly on the end
+  assert.deepEqual(await work('write', { path: file, offset: 0, bytes: Buffer.from('hello ') }), { size: 6 });
+  assert.deepEqual(await work('write', { path: file, offset: 6, bytes: Buffer.from('world') }), { size: 11 });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'hello world');
+  assert.equal(await code(work('write', { path: file, offset: 0, bytes: Buffer.from('again') })), 'exists', 'a file that is there is never replaced');
+  assert.equal(await code(work('write', { path: file, offset: 3, bytes: Buffer.from('x') })), 'bad_offset');
+  assert.equal(await code(work('write', { path: file, offset: 11, bytes: Buffer.alloc(PIECE + 1) })), 'denied');
+  assert.equal(await code(work('write', { path: path.join(dir, 'gone', 'x.txt'), offset: 0, bytes: Buffer.alloc(0) })), 'no_such_folder');
+  await work('write', { path: path.join(dir, 'empty.txt'), offset: 0, bytes: Buffer.alloc(0) });
+  assert.equal(fs.statSync(path.join(dir, 'empty.txt')).size, 0);
+
+  // out: a short piece is the end
+  assert.equal((await work('read', { path: file, offset: 0, length: 5 })).toString(), 'hello');
+  assert.equal((await work('read', { path: file, offset: 6, length: 100 })).toString(), 'world');
+  assert.equal((await work('read', { path: file, offset: 11, length: 100 })).length, 0);
+  assert.equal(await code(work('read', { path: dir, offset: 0, length: 10 })), 'not_a_file');
+  assert.equal(await code(work('read', { path: file, offset: 0, length: PIECE + 1 })), 'denied');
+  assert.equal(await code(work('read', { path: file, offset: -1, length: 10 })), 'denied');
+
+  // folders and names
+  assert.deepEqual(await work('mkdir', { path: path.join(dir, 'Projects') }), { path: path.join(dir, 'Projects') });
+  assert.equal(await code(work('mkdir', { path: path.join(dir, 'Projects') })), 'exists');
+  await work('rename', { path: file, to: path.join(dir, 'Projects', 'film.bin') });
+  assert.ok(!fs.existsSync(file) && fs.existsSync(path.join(dir, 'Projects', 'film.bin')));
+  assert.equal(await code(work('rename', { path: path.join(dir, 'empty.txt'), to: path.join(dir, 'Projects') })), 'exists', 'never onto something that is there');
+  await work('rename', { path: path.join(dir, 'empty.txt'), to: path.join(dir, 'Empty.txt') });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['Empty.txt', 'Projects']);
+
+  // names a system would read as something else
+  for (const name of ['what?.txt', 'trailing.', 'trailing ', 'NUL', 'com1.txt', 'a<b', 'tab\there']) {
+    assert.equal(await code(work('mkdir', { path: `C:\\folder\\${name}` }, { platform: 'win32' })), 'bad_name', name);
+  }
+  assert.equal(await code(work('mkdir', { path: 'C:\\folder\\x:stream' }, { platform: 'win32' })), 'denied');
+  for (const target of ['\\\\evil\\share\\x', 'C:\\', 'relative.txt']) {
+    assert.equal(await code(work('remove', { path: target }, { platform: 'win32' })), 'denied', target);
+    assert.equal(await code(work('write', { path: target, offset: 0, bytes: Buffer.alloc(0) }, { platform: 'win32' })), 'denied', target);
+  }
+  assert.equal(await code(work('format', { path: dir })), 'denied');
+
+  // thrown away: into the bin where there is one, for good where there is not
+  const binned = [];
+  await work('remove', { path: path.join(dir, 'Empty.txt') }, { trash: async (at) => binned.push(at) });
+  assert.deepEqual(binned, [path.join(dir, 'Empty.txt')]);
+  assert.ok(fs.existsSync(path.join(dir, 'Empty.txt')));
+  await work('remove', { path: path.join(dir, 'Projects') });
+  assert.ok(!fs.existsSync(path.join(dir, 'Projects')));
+  assert.equal(await code(work('remove', { path: path.join(dir, 'Projects') })), 'no_such_folder');
+});
+
+test('a link is removed itself, not what it leads to', async (t) => {
+  const { work } = require('../src/host/files');
+  const dir = tempDir(t);
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.writeFileSync(path.join(dir, 'real', 'keep.txt'), 'x');
+  try {
+    fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'shortcut'), 'junction');
+  } catch {
+    t.skip('links cannot be made here');
+    return;
+  }
+  await work('remove', { path: path.join(dir, 'shortcut') });
+  assert.ok(!fs.existsSync(path.join(dir, 'shortcut')));
+  assert.ok(fs.existsSync(path.join(dir, 'real', 'keep.txt')));
 });

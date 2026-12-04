@@ -196,7 +196,8 @@ class HostSession {
     this._auth = null;
     this._listing = false;
     this._listedAt = 0;
-    this.listed = false;
+    // the most that was done with this computer's files: looked, copied or changed
+    this.fileUse = '';
 
     this.socket = socket;
     this.channel = new Channel(socket, { limit: LIMIT_STRANGER });
@@ -217,7 +218,7 @@ class HostSession {
       control: !!(this.stream && this.stream.info.control),
       source: this.stream ? this.stream.info.source : null,
       // looking through folders leaves no trace on the screen, so it is noted here
-      files: this.listed,
+      files: this.fileUse,
     };
   }
 
@@ -353,6 +354,17 @@ class HostSession {
       case T.FILES:
         this._files(wire.parseJson(payload)).catch(() => {});
         return;
+      case T.FILE_DO: {
+        const msg = wire.parseJson(payload);
+        const op = ['read', 'mkdir', 'rename', 'remove'].includes(msg.op) ? msg.op : '';
+        this._fileWork(msg.id, op, { path: msg.path, to: msg.to, offset: msg.offset, length: msg.length }).catch(() => {});
+        return;
+      }
+      case T.FILE_PUT: {
+        const { id, ...piece } = wire.unpackFilePut(payload);
+        this._fileWork(id, 'write', piece).catch(() => {});
+        return;
+      }
       // unknown types are skipped so newer clients still work
       default:
         return;
@@ -377,16 +389,44 @@ class HostSession {
       const listing = await stream.files(typeof msg.path === 'string' ? msg.path : '');
       this._listedAt = Date.now();
       reply(listing);
-      if (!this.listed) {
-        this.listed = true;
-        this.host.emit('stream', this.summary());
-      }
+      this._used('looked');
     } catch (err) {
       this._listedAt = Date.now();
       reply({ error: err instanceof ArdpError && /^[a-z_]{1,32}$/.test(err.code) ? err.code : 'unavailable' });
     } finally {
       this._listing = false;
     }
+  }
+
+  // one piece of work on this computer's files: a piece of a file out or in, a new folder,
+  // a new name, something thrown away. the same rules as looking, and it is noted the same way
+  async _fileWork(id, op, args) {
+    id = Number.isInteger(id) && id >= 0 && id <= 0x7fffffff ? id : 0;
+    const done = (body) => {
+      if (!this.channel.closed) this.channel.sendJson(T.FILE_DONE, { id, ...body });
+    };
+    const stream = this.stream;
+    if (!op || !stream || !stream.info.control || typeof stream.file !== 'function') return done({ error: 'denied' });
+    if (this._listing) return done({ error: 'busy' });
+    this._listing = true;
+    try {
+      const result = await stream.file(op, args);
+      if (this.channel.closed) return;
+      if (op === 'read') this.channel.send(T.FILE_DATA, wire.packFileData(id, Buffer.isBuffer(result) ? result : Buffer.alloc(0)));
+      else done(result && typeof result.path === 'string' ? { path: result.path } : {});
+      this._used(op === 'read' ? 'copied' : 'changed');
+    } catch (err) {
+      done({ error: err instanceof ArdpError && /^[a-z_]{1,32}$/.test(err.code) ? err.code : 'unavailable' });
+    } finally {
+      this._listing = false;
+    }
+  }
+
+  _used(how) {
+    const rank = ['', 'looked', 'copied', 'changed'];
+    if (rank.indexOf(how) <= rank.indexOf(this.fileUse)) return;
+    this.fileUse = how;
+    this.host.emit('stream', this.summary());
   }
 
   async _open(msg) {

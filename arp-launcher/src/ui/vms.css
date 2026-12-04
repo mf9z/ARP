@@ -22,6 +22,10 @@
   margin-bottom: 10px;
 }
 
+#vm-form .note {
+  margin: 0 0 10px;
+}
+
 #vm-form [hidden] {
   display: none;
 }

@@ -250,7 +250,7 @@ test('the store keeps vms on disk', async (t) => {
 
   const again = new VmStore(dir, options);
   assert.deepEqual(again.list().map((v) => v.describe()), [
-    { id: 'windows-11', name: 'Windows 11', arch: HOST, memory: 4096, cpus: 4, iso: '', state: 'stopped', error: '' },
+    { id: 'windows-11', name: 'Windows 11', arch: HOST, memory: 4096, cpus: 4, diskGb: 64, iso: '', state: 'stopped', error: '' },
   ]);
 
   await vm.start();
@@ -259,6 +259,97 @@ test('the store keeps vms on disk', async (t) => {
   await store.remove('windows-11');
   assert.equal(store.list().length, 0);
   assert.ok(!fs.existsSync(path.join(dir, 'windows-11')));
+});
+
+test('a vm that is off can be changed, and its disk only grows', async (t) => {
+  const dir = tempDir(t);
+  const grown = [];
+  let real = 0;
+  const options = {
+    binary: null,
+    launcher: launcher(),
+    makeDisk: async (file) => fs.writeFileSync(file, ''),
+    growDisk: async (file, gb) => {
+      if (gb === 999) throw new Error('no room');
+      grown.push([path.basename(path.dirname(file)), gb]);
+    },
+    sizeDisk: async () => real,
+  };
+  const store = new VmStore(dir, options);
+  const vm = await store.create({ name: 'Windows 11', memory: 4096, cpus: 4, diskGb: 64 });
+  const iso = path.join(dir, 'setup.iso');
+  fs.writeFileSync(iso, 'x');
+
+  await store.update('windows-11', { name: 'Work PC', memory: 8192, cpus: 8, iso });
+  assert.deepEqual(vm.describe(), { id: 'windows-11', name: 'Work PC', arch: HOST, memory: 8192, cpus: 8, diskGb: 64, iso, state: 'stopped', error: '' });
+  assert.deepEqual(grown, []);
+  // what is not named stays as it was, and an empty installer takes the disc out
+  await store.update('windows-11', { iso: '' });
+  assert.deepEqual([vm.config.iso, vm.config.memory, vm.name], ['', 8192, 'Work PC']);
+
+  // the folder keeps the first name, so that name is free again and gets a folder of its own
+  const second = await store.create({ name: 'Windows 11' });
+  assert.equal(second.id, 'windows-11-2');
+  await assert.rejects(store.update('windows-11-2', { name: 'work pc' }), /already/);
+  await assert.rejects(store.update('windows-11', { name: '../etc' }), /letters/);
+  await assert.rejects(store.update('windows-11', { memory: 8 }), /Memory/);
+  await assert.rejects(store.update('windows-11', { iso: 'relative.iso' }), /not found/);
+  await assert.rejects(store.update('nobody', { memory: 512 }), /does not exist/);
+  await store.update('windows-11', { name: 'work pc' });
+  assert.equal(vm.name, 'work pc');
+
+  await store.update('windows-11', { diskGb: 128 });
+  assert.deepEqual(grown, [['windows-11', 128]]);
+  await assert.rejects(store.update('windows-11', { diskGb: 32 }), /128 GB.*bigger, not smaller/);
+  // when growing fails nothing else in that change is kept either
+  await assert.rejects(store.update('windows-11', { diskGb: 999, memory: 1024 }), /no room/);
+  assert.deepEqual([vm.config.memory, vm.config.diskGb, vm.held], [8192, 128, false]);
+  // the disk itself is asked how big it is, whatever was written down
+  real = 200;
+  await assert.rejects(store.update('windows-11', { diskGb: 150 }), /200 GB/);
+  await store.update('windows-11', { diskGb: 200 });
+  assert.deepEqual(grown, [['windows-11', 128]]);
+
+  const again = new VmStore(dir, options);
+  assert.deepEqual(again.get('windows-11').describe(), { id: 'windows-11', name: 'work pc', arch: HOST, memory: 8192, cpus: 8, diskGb: 200, iso: '', state: 'stopped', error: '' });
+
+  await vm.start();
+  await assert.rejects(store.update('windows-11', { memory: 2048 }), /Shut work pc down first/);
+  await store.stopAll({ force: true });
+});
+
+test('a vm cannot be switched on or removed while its disk is being grown', async (t) => {
+  let release;
+  const growing = new Promise((resolve) => (release = resolve));
+  const store = new VmStore(tempDir(t), { binary: null, launcher: launcher(), makeDisk: async (file) => fs.writeFileSync(file, ''), growDisk: () => growing });
+  const vm = await store.create({ name: 'Busy', diskGb: 8 });
+  const update = store.update('busy', { diskGb: 16 });
+  await sleep(20);
+  await assert.rejects(vm.start(), /being changed/);
+  await assert.rejects(store.remove('busy'), /being changed/);
+  await assert.rejects(store.update('busy', { memory: 512 }), /being changed/);
+  assert.equal(vm.describe().diskGb, 8);
+  release();
+  await update;
+  assert.equal(vm.describe().diskGb, 16);
+  await vm.start();
+  await vm.stop({ force: true });
+});
+
+test('a vm made before disk sizes were written down has its disk measured', async (t) => {
+  const dir = tempDir(t);
+  const options = { binary: null, launcher: launcher(), makeDisk: async (file) => fs.writeFileSync(file, '') };
+  await new VmStore(dir, options).create({ name: 'Old', diskGb: 40 });
+  const file = path.join(dir, 'old', 'vm.json');
+  const { diskGb, ...saved } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(diskGb, 40);
+  fs.writeFileSync(file, JSON.stringify(saved));
+
+  const store = new VmStore(dir, { ...options, sizeDisk: async () => 40 });
+  assert.equal(store.get('old').describe().diskGb, 0);
+  await once(store, 'change');
+  assert.equal(store.get('old').describe().diskGb, 40);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).diskGb, 40);
 });
 
 test('without qemu nothing can be created', async (t) => {
@@ -320,10 +411,11 @@ test('paths in a tampered vm.json are not believed', async (t) => {
   await new VmStore(dir, options).create({ name: 'Mine' });
   const file = path.join(dir, 'mine', 'vm.json');
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.writeFileSync(file, JSON.stringify({ ...saved, disk: 'C:\\Windows\\win.ini', iso: 'relative.iso', memory: 512 }));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, disk: 'C:\\Windows\\win.ini', iso: 'relative.iso', memory: 512, diskGb: 99999 }));
   const vm = new VmStore(dir, options).get('mine');
   assert.equal(vm.config.disk, path.join(dir, 'mine', 'disk.qcow2'));
   assert.equal(vm.config.iso, '');
+  assert.equal(vm.config.diskGb, 0);
 });
 
 test('an arm guest is started as a different machine', () => {
@@ -413,4 +505,129 @@ test('a hypervisor that refuses to start is not the end: the vm comes up emulate
   assert.deepEqual(tried, ways.length > 1 ? [ways, ['tcg']] : [['tcg']]);
   await vm.stop({ force: true });
   assert.equal(vm.accel, '');
+});
+
+const guestVm = (t, env, options) => {
+  const vm = new Vm({ id: 'guest', name: 'Guest', memory: 512, cpus: 1, disk: 'disk.qcow2' }, { launcher: launcher(env), ...options });
+  t.after(() => vm.stop({ force: true }));
+  return vm;
+};
+const why = (work) => work.then(() => 'done', (err) => err.code);
+
+test('a vm gets a private line to the helper inside its guest', () => {
+  const vm = { name: 'One', memory: 512, cpus: 1, disk: 'disk.qcow2' };
+  const plain = buildArgs(vm, { vnc: 10 });
+  assert.ok(!plain.includes('virtio-serial-pci'));
+
+  const pipe = buildArgs(vm, { vnc: 10, agent: { pipe: 'arp-line' } });
+  assert.equal(pipe[pipe.indexOf('-chardev') + 1], 'pipe,id=agent,path=arp-line');
+  assert.ok(pipe.includes('virtio-serial-pci') && pipe.includes('virtserialport,chardev=agent,name=org.qemu.guest_agent.0'));
+  // it comes after everything a guest already knows, so nothing it has moves
+  assert.ok(pipe.indexOf('virtio-serial-pci') > pipe.indexOf('user,model=e1000'));
+
+  const socket = buildArgs({ ...vm, arch: 'aarch64' }, { vnc: 10, firmware: { code: 'code.fd', vars: '' }, agent: { socket: '/tmp/a,b/guest' } });
+  assert.ok(socket.includes('socket,id=agent,path=/tmp/a,,b/guest,server=on,wait=off'));
+});
+
+test('the files inside a guest are listed, copied and changed through its helper', async (t) => {
+  const disk = tempDir(t);
+  fs.mkdirSync(path.join(disk, 'home'));
+  fs.writeFileSync(path.join(disk, 'home', 'notes.txt'), 'hello from the guest');
+  fs.writeFileSync(path.join(disk, 'home', 'empty'), '');
+  const vm = guestVm(t, { FAKE_QEMU_GUEST: disk });
+  assert.equal(await why(vm.files('list', { path: '/' })), 'not_running');
+  await vm.start();
+
+  assert.deepEqual(await vm.files('list', { path: '' }), { path: '', parent: null, sep: '/', entries: [{ name: '/', kind: 'drive', size: null, modified: null }], truncated: false });
+  const top = await vm.files('list', { path: '/' });
+  assert.deepEqual([top.path, top.parent, top.entries.map((e) => `${e.kind} ${e.name}`)], ['/', '', ['folder home']]);
+  const home = await vm.files('list', { path: '/home/../home/' });
+  assert.deepEqual([home.path, home.parent, home.entries.map((e) => `${e.kind} ${e.name} ${e.size}`)], ['/home', '/', ['file empty 0', 'file notes.txt 20']]);
+  assert.ok(home.entries.every((e) => e.modified > 1e12));
+
+  assert.equal((await vm.files('read', { path: '/home/notes.txt', offset: 0, length: 5 })).toString(), 'hello');
+  assert.equal((await vm.files('read', { path: '/home/notes.txt', offset: 6, length: 4096 })).toString(), 'from the guest');
+  assert.equal((await vm.files('read', { path: '/home/empty', offset: 0, length: 4096 })).length, 0);
+
+  // a file goes in a piece at a time. the first piece never replaces one, later ones go on the end
+  assert.deepEqual(await vm.files('mkdir', { path: '/home/New' }), { path: '/home/New' });
+  assert.deepEqual(await vm.files('write', { path: '/home/New/big.bin', offset: 0, bytes: Buffer.alloc(300000, 7) }), { size: 300000 });
+  assert.deepEqual(await vm.files('write', { path: '/home/New/big.bin', offset: 300000, bytes: Buffer.alloc(5, 8) }), { size: 300005 });
+  assert.deepEqual(fs.readFileSync(path.join(disk, 'home', 'New', 'big.bin')).subarray(299998), Buffer.from([7, 7, 8, 8, 8, 8, 8]));
+  assert.equal(await why(vm.files('write', { path: '/home/New/big.bin', offset: 0, bytes: Buffer.alloc(1) })), 'exists');
+  assert.equal(await why(vm.files('write', { path: '/home/New/big.bin', offset: 9, bytes: Buffer.alloc(1) })), 'bad_offset');
+  assert.deepEqual(await vm.files('write', { path: '/home/New/nothing', offset: 0, bytes: Buffer.alloc(0) }), { size: 0 });
+  assert.equal(fs.statSync(path.join(disk, 'home', 'New', 'nothing')).size, 0);
+
+  assert.equal(await why(vm.files('mkdir', { path: '/home/New' })), 'exists');
+  assert.equal(await why(vm.files('mkdir', { path: '/nowhere/x' })), 'no_such_folder');
+  assert.equal(await why(vm.files('list', { path: '/home/notes.txt' })), 'not_a_folder');
+  assert.equal(await why(vm.files('list', { path: '/gone' })), 'no_such_folder');
+  assert.equal(await why(vm.files('read', { path: '/home', offset: 0, length: 10 })), 'not_a_file');
+  assert.equal(await why(vm.files('rename', { path: '/home/New', to: '/home/notes.txt' })), 'exists');
+  // only whole paths inside the guest, and never its root
+  for (const bad of ['home', '', 'C:\\Users', '/home/\0']) assert.equal(await why(vm.files('mkdir', { path: bad })), 'denied', bad);
+  assert.equal(await why(vm.files('remove', { path: '/' })), 'denied');
+  assert.equal(await why(vm.files('remove', { path: '/home/..' })), 'denied');
+  assert.equal(await why(vm.files('format', { path: '/home' })), 'denied');
+
+  assert.deepEqual(await vm.files('rename', { path: '/home/New', to: '/home/Old' }), { path: '/home/Old' });
+  assert.equal(fs.statSync(path.join(disk, 'home', 'Old', 'big.bin')).size, 300005);
+  assert.deepEqual(await vm.files('remove', { path: '/home/Old' }), {});
+  assert.deepEqual(fs.readdirSync(path.join(disk, 'home')), ['empty', 'notes.txt']);
+
+  // the line goes when the vm does
+  const line = vm.line;
+  await vm.stop({ force: true });
+  assert.ok(line && !vm.line && !vm.agent);
+  if (line.dir) assert.ok(!fs.existsSync(line.dir));
+  assert.equal(await why(vm.files('list', { path: '/' })), 'not_running');
+});
+
+test('a guest with no helper, a windows guest and a vm with no line each say so', async (t) => {
+  const none = guestVm(t, {});
+  await none.start();
+  assert.equal(await why(none.files('list', { path: '/' })), 'no_agent');
+
+  const windows = guestVm(t, { FAKE_QEMU_GUEST: tempDir(t), FAKE_QEMU_GUEST_OS: 'mswindows' });
+  await windows.start();
+  assert.equal(await why(windows.files('list', { path: '/' })), 'guest_windows');
+
+  // a qemu that never opens its end is started again without the line, and still runs
+  const tried = [];
+  const run = launcher({ FAKE_QEMU_NO_LINE: '1' });
+  const cut = new Vm({ id: 'cut', name: 'Cut', memory: 512, cpus: 1, disk: 'd' }, { launcher: (args) => (tried.push(args.includes('virtio-serial-pci')), run(args)), lineWait: 300 });
+  t.after(() => cut.stop({ force: true }));
+  await cut.start();
+  assert.equal(cut.state, 'running');
+  assert.deepEqual(tried, [true, false]);
+  assert.equal(await why(cut.files('list', { path: '/' })), 'no_channel');
+});
+
+test("an answer that comes too late is not taken for the next question's", async () => {
+  const { Duplex } = require('stream');
+  const { Agent } = require('../src/guest');
+  const [up, down] = [new PassThrough(), new PassThrough()];
+  const agent = new Agent(Duplex.from({ readable: down, writable: up }));
+
+  // the helper answers in the order it was asked, however long one answer takes
+  let turn = Promise.resolve();
+  let text = '';
+  up.setEncoding('utf8');
+  up.on('data', (chunk) => {
+    text += chunk;
+    for (let end = text.indexOf('\n'); end !== -1; end = text.indexOf('\n')) {
+      const asked = JSON.parse(text.slice(0, end));
+      text = text.slice(end + 1);
+      turn = turn.then(async () => {
+        if (asked.execute === 'slow') await sleep(150);
+        down.write(`${JSON.stringify({ return: asked.execute === 'guest-sync' ? asked.arguments.id : asked.execute })}\n`);
+      });
+    }
+  });
+
+  assert.equal(await why(agent.execute('slow', null, 40)), 'no_agent');
+  assert.equal(await agent.execute('quick'), 'quick');
+  agent.close();
+  assert.equal(await why(agent.execute('quick')), 'no_agent');
 });

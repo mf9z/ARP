@@ -569,12 +569,12 @@ test('a client with control can look through folders, and only then', async (t) 
   await c.open({});
   const stream = source.streams.at(-1);
   give(stream, () => shelf);
-  assert.equal(host.list()[0].files, false);
+  assert.equal(host.list()[0].files, '');
   const [first, second] = await Promise.all([c.listFiles('/home/someone'), c.listFiles('/etc')]);
   assert.deepEqual({ ...first, id: 0 }, { id: 0, ...shelf });
   assert.equal(second.error, 'busy', 'one folder at a time');
   assert.deepEqual(asked, ['/home/someone']);
-  assert.equal(host.list()[0].files, true, 'the host notes that folders were looked at');
+  assert.equal(host.list()[0].files, 'looked', 'the host notes that folders were looked at');
 
   // what went wrong is a word of ours; the host's own wording and paths stay there
   give(stream, () => {
@@ -646,4 +646,67 @@ test('a whole ipv6 network is counted as one address', async (t) => {
   assert.equal(host._lockedFor('192.168.1.20'), 0);
   host._recordSuccess('2001:db8:1:2::abcd');
   assert.equal(host._lockedFor('2001:db8:1:2::1'), 0);
+});
+
+test('a client with control can copy and change files, and the host notes it', async (t) => {
+  const files = require('../src/host/files');
+  const { port, host, source } = await startHost(t);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ardp-shelf-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const code = (promise) =>
+    promise.then(
+      () => 'done',
+      (err) => err.code,
+    );
+
+  // watching is not enough, and a source without files says no
+  const watcher = client(port);
+  await watcher.connect();
+  await watcher.open({ viewOnly: true });
+  source.streams.at(-1).file = (op, args) => files.work(op, args);
+  assert.equal(await code(watcher.writeFile(path.join(dir, 'x.txt'), 0, Buffer.from('x'))), 'denied');
+  assert.equal(await code(watcher.fileDo('remove', { path: dir })), 'denied');
+  assert.deepEqual(fs.readdirSync(dir), []);
+  watcher.close();
+  await sleep(30);
+
+  const c = client(port);
+  await c.connect();
+  await c.open({});
+  assert.equal(await code(c.fileDo('mkdir', { path: path.join(dir, 'no') })), 'denied');
+  source.streams.at(-1).file = (op, args) => files.work(op, args);
+
+  const big = crypto.randomBytes(300 * 1024);
+  const target = path.join(dir, 'big.bin');
+  await c.writeFile(target, 0, big.subarray(0, 190 * 1024));
+  assert.equal(host.list()[0].files, 'changed');
+  await c.writeFile(target, 190 * 1024, big.subarray(190 * 1024));
+  assert.ok(fs.readFileSync(target).equals(big));
+  assert.equal(await code(c.writeFile(target, 0, Buffer.from('x'))), 'exists');
+
+  const back = Buffer.concat([await c.readFile(target, 0, 190 * 1024), await c.readFile(target, 190 * 1024, 190 * 1024)]);
+  assert.ok(back.equals(big), 'what comes back is what went in');
+  assert.equal((await c.readFile(target, big.length, 1024)).length, 0);
+
+  assert.deepEqual({ ...(await c.fileDo('mkdir', { path: path.join(dir, 'Docs') })), id: 0 }, { id: 0, path: path.join(dir, 'Docs') });
+  await c.fileDo('rename', { path: target, to: path.join(dir, 'Docs', 'small.bin') });
+  await c.fileDo('remove', { path: path.join(dir, 'Docs') });
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.equal(await code(c.fileDo('remove', { path: path.join(dir, 'Docs') })), 'no_such_folder');
+  assert.equal(await code(c.fileDo('format', { path: dir })), 'denied');
+
+  // one thing at a time
+  const [, second] = await Promise.all([c.fileDo('mkdir', { path: path.join(dir, 'a') }), code(c.fileDo('mkdir', { path: path.join(dir, 'b') }))]);
+  assert.equal(second, 'busy');
+
+  // junk in place of a piece does not get through, and does not end the session
+  c.channel.send(wire.T.FILE_PUT, wire.packFilePut({ id: 9, offset: 0, path: '\\\\evil\\share\\x' }, Buffer.from('x')));
+  c.channel.sendJson(wire.T.FILE_DO, { id: 10, op: 'read', path: { evil: true }, offset: 'x', length: -1 });
+  await sleep(80);
+  assert.equal(host.list().length, 1);
+
+  // the host never takes such a question from the computer it is showing to
+  const closed = new Promise((resolve) => c.once('close', resolve));
+  [...host.connections][0].channel.sendJson(wire.T.FILE_DO, { id: 1, op: 'remove', path: 'C:\\Users' });
+  assert.equal((await closed).code, 'bad_protocol');
 });

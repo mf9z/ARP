@@ -21,7 +21,7 @@ Every message, in both directions:
 
 An empty payload is read as `{}`. Unknown message types and unknown JSON members are ignored, so either side can be newer than the other.
 
-**A connection has one direction.** The side that connected is the client for as long as the connection lives, and the other side is the host. A message marked C → H below may only come from the client, and one marked H → C only from the host. A client that receives a C → H message (HELLO, AUTH, OPEN, VIDEO_KEY, VIDEO_ACK, INPUT, ACTION, FILES) and a host that receives an H → C message (CHALLENGE, WELCOME, OPENED, WAIT, VIDEO_CONFIG, VIDEO_FRAME, FILE_LIST) must answer `ERROR bad_protocol` and close. There is no message that swaps the roles, and none may be added: a host must never be able to see or steer the computer that connected to it.
+**A connection has one direction.** The side that connected is the client for as long as the connection lives, and the other side is the host. A message marked C → H below may only come from the client, and one marked H → C only from the host. A client that receives a C → H message (HELLO, AUTH, OPEN, VIDEO_KEY, VIDEO_ACK, INPUT, ACTION, FILES, FILE_DO, FILE_PUT) and a host that receives an H → C message (CHALLENGE, WELCOME, OPENED, WAIT, VIDEO_CONFIG, VIDEO_FRAME, FILE_LIST, FILE_DONE, FILE_DATA) must answer `ERROR bad_protocol` and close. There is no message that swaps the roles, and none may be added: a host must never be able to see or steer the computer that connected to it.
 
 ## Messages
 
@@ -47,7 +47,11 @@ An empty payload is read as `{}`. Unknown message types and unknown JSON members
 | `0x60` | ACTION | C → H | `{ action }`; one of the names in `OPENED.actions` |
 | `0x61` | FILES | C → H | `{ id, path }`; asks what is in one folder of the host |
 | `0x62` | FILE_LIST | H → C | `{ id, path, parent, sep, entries, truncated }` or `{ id, error }` |
-| `0x61`–`0x7F` | reserved | | more of ARP |
+| `0x63` | FILE_DO | C → H | `{ id, op, path, to?, offset?, length? }`; one piece of work on the host's files |
+| `0x64` | FILE_DONE | H → C | `{ id, path? }` or `{ id, error }` |
+| `0x65` | FILE_PUT | C → H | binary, below; a piece of a file for the host to write |
+| `0x66` | FILE_DATA | H → C | binary, below; a piece of a file the client asked to read |
+| `0x67`–`0x7F` | reserved | | more of ARP |
 
 `nonce`, `salt` and `proof` are base64. `Source` is `{ id, kind: "desktop" | "vm", name, state?, displays: [{ id, name, width, height, primary }] }`. Display ids are strings. A virtual machine has a `state`: `stopped`, `starting`, `running` or `stopping`.
 
@@ -98,7 +102,7 @@ ARDP is meant to be reachable over a network you do not trust. Every byte after 
 
 - The first connection to a host is trust on first use. The fingerprint is not checked against anything yet; what makes that connection safe is the code proof, which is exactly as strong as the code. A short code somebody chose by hand weakens everything in this section.
 - There is no forward secrecy beyond what TLS gives, and no end-to-end layer above TLS: the two ends are the only parties, so there is nothing in between for one to protect against.
-- A computer that has the code and is let in sees the screen and, unless the host only allows watching, has the pointer and keyboard of whoever is logged in. Where the host allows it, a client with control can also read the names, sizes and dates of every file the logged-in account can see, though not their contents. The protocol has no finer permission than view, control, and control with files.
+- A computer that has the code and is let in sees the screen and, unless the host only allows watching, has the pointer and keyboard of whoever is logged in. Where the host allows it, a client with control can also do with the host's files what the logged-in account can: list them, copy them out, copy new ones in, rename, move and delete them. It cannot replace a file that is already there. The protocol has no finer permission than view, control, and control with files.
 - Denial of service: someone who can reach the port can occupy connection slots (16 in all, 4 per address or IPv6 /64) and get an address locked out by guessing from it.
 - Anything already on either computer. Malware on the host can read the code from the running app; on the client it can watch the session.
 
@@ -158,7 +162,7 @@ Each INPUT message is one event:
 
 ## Files
 
-A client that was given control may ask what is in a folder of the host. There is no such question in the other direction.
+A client that was given control may ask what is in a folder of the host, and may copy and change what is there. Nothing of the kind goes in the other direction: a host cannot ask a client for a file, or put one on it.
 
 `FILES { id, path }` names one folder by its full path as the host writes it. An empty `path` asks where to start: the host answers with its disks (`C:\`, `D:\`) on Windows and with `/` elsewhere. `id` is any integer from 0 to 2³¹ − 1 and comes back in the answer.
 
@@ -176,12 +180,41 @@ When the folder cannot be shown the answer is `FILE_LIST { id, error }` with one
 
 Rules for a host:
 
-- It answers `denied` unless the session has `control`, the source has files to show, and its user has switched file listing on. The switch is off until someone turns it on, and it is looked at for every FILES, so turning it off works in the middle of a session.
+- It answers `denied` unless the session has `control`, the source has files to show, and its user has switched files on. The switch is off until someone turns it on, and it is looked at for every message in this section, so turning it off works in the middle of a session.
 - A path must be absolute and on a disk of the host itself. On Windows that means a drive letter; `\\server\share`, `\\?\` and `\\.\` forms and a second colon are refused, because a network path would make the host sign in to a server the client picked. The path is tidied, links are followed, and the place a link leads to is checked the same way.
-- It reads one folder at a time for a client, answers `busy` to a second FILES that arrives meanwhile, and leaves at least 40 ms between two listings.
-- It sends names, kinds, sizes and dates. Nothing in the protocol opens, copies, changes or deletes a file.
+- It does one thing at a time for a client, answers `busy` to a second message of this section that arrives meanwhile, and leaves at least 40 ms between two listings.
 
-A client treats every member of a listing as data from a stranger, and shows names as plain text.
+A client treats every member of a listing as data from a stranger, and shows names as plain text. A name in a listing is one step of a path: a client that copies a folder must refuse an entry whose name is `.`, `..`, or holds a `/`, a `\` or a zero byte, or the host could steer what is written on the client.
+
+### Copying and changing
+
+`FILE_DO { id, op, path, to?, offset?, length? }` asks for one piece of work. `path` and `to` are full paths under the same rules as above.
+
+| `op` | What the host does | Answer |
+| --- | --- | --- |
+| `read` | reads up to `length` bytes (at most 1 MiB) of the file `path` from `offset` | FILE_DATA |
+| `mkdir` | makes the folder `path`; the folder above it must exist | FILE_DONE `{ id, path }` |
+| `rename` | gives `path` the name and place `to`, which must not exist | FILE_DONE `{ id, path }` |
+| `remove` | removes `path`, and everything in it when it is a folder | FILE_DONE `{ id }` |
+
+`FILE_DATA` is `u32 id`, then the bytes. Fewer bytes than were asked for means the file ends there; none at all means `offset` is at or past its end.
+
+`FILE_PUT` is `u32 id | u64 offset | u16 n | n bytes of path in UTF-8 | the bytes to write`, at most 1 MiB of them, and is answered with FILE_DONE. A piece at offset 0 makes the file and fails with `exists` when anything has that name. A later piece must start exactly where the file ends now, or it fails with `bad_offset`. So a file arrives in order, a second copy cannot be woven into the first, and nothing that was already there is ever written over. The host keeps no state between pieces.
+
+A failure is `FILE_DONE { id, error }` with one of the codes of a listing or `exists`, `bad_name`, `bad_offset`, `not_a_file`, `no_room`, `other_disk`, `in_use`. It carries no text.
+
+More rules for a host:
+
+- A link is renamed or removed itself. What it points at is left alone.
+- The top of a disk can be neither renamed nor removed.
+- Where the system has a bin, a host should put what is removed there instead of destroying it.
+- It notes, per session, the most that was done: looked, copied out, or changed. Its user can see that.
+
+To copy a folder a client makes it with `mkdir`, lists the original, and sends each file in pieces. A client should offer a new name instead of failing when the name is taken, and should remove a file it could not finish.
+
+### Files inside a virtual machine
+
+A source of kind `vm` may answer the same messages for the files inside the machine instead of the host's own. Paths are then the guest's, the list of disks is the single entry `/`, and removing is final. Further codes: `not_running`, `no_channel` (the machine was started without a way to reach its files), `no_agent` (nothing inside it answers), `agent_locked` (what answers refuses file work) and `guest_windows` (not supported for that guest).
 
 ## Liveness
 

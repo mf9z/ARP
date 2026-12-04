@@ -311,6 +311,27 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
     expect(!again.ok && /already/.test(again.text), `a second one with the same name is refused: ${again.text}`);
     await until('the vm in the list', () => js(manager, `document.querySelectorAll('#vm-list li[data-id]').length === 1`));
 
+    // its settings, through the button: only while it is off, and the disk only grows
+    await click(manager, 'vm-settings');
+    const form = await js(manager, `document.getElementById('vm-form').hidden ? '' : [document.getElementById('vm-form-title').textContent, document.getElementById('vm-create').textContent, ...['vm-name', 'vm-memory', 'vm-cpus', 'vm-disk'].map((id) => document.getElementById(id).value)].join(' | ')`);
+    expect(form === 'Settings for Quiet VM | Save | Quiet VM | 1024 | 1 | 4', `the settings button opens the vm's settings: ${form}`);
+    await js(manager, `document.getElementById('vm-memory').value = '2048'; document.getElementById('vm-disk').value = '8'; document.getElementById('vm-create').click()`);
+    await until('the settings to be saved', () => js(manager, `document.getElementById('vm-form').hidden`));
+    const saved = vms.store.get('quiet-vm').describe();
+    expect(saved.memory === 2048 && saved.diskGb === 8 && saved.cpus === 1 && saved.name === 'Quiet VM', `saving changes the memory and grows the disk: ${saved.memory} MB, ${saved.diskGb} GB`);
+    const smaller = await js(manager, `window.arp.update('quiet-vm', { diskGb: 2 })`);
+    expect(!smaller.ok && /bigger, not smaller/.test(smaller.text), `a disk cannot be made smaller: ${smaller.text}`);
+    await click(manager, 'vm-new');
+    const fresh = await js(manager, `[document.getElementById('vm-form-title').textContent, document.getElementById('vm-create').textContent, document.getElementById('vm-name').value, document.getElementById('vm-memory').value, document.getElementById('vm-arch').disabled].join(' | ')`);
+    expect(fresh === 'New virtual machine | Create |  | 4096 | false', `the form for a new vm starts empty again: ${fresh}`);
+    await click(manager, 'vm-cancel');
+
+    // what is inside the vm's disk: the stand-in's guest has a helper that answers for this folder
+    const guest = fs.realpathSync.native(fs.mkdtempSync(path.join(require('os').tmpdir(), 'arp-guest-')));
+    fs.mkdirSync(path.join(guest, 'home'));
+    fs.writeFileSync(path.join(guest, 'home', 'notes.txt'), 'from the guest');
+    process.env.FAKE_QEMU_GUEST = guest;
+
     await click(manager, 'vm-open');
     await until('a session window', () => sessions.size === 1);
     let session = [...sessions][0];
@@ -320,7 +341,44 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
     expect(session.win.getTitle() === 'Quiet VM - this computer - ARDP', `title: ${session.win.getTitle()}`);
     expect(session.opened.kind === 'vm' && session.opened.control, 'a vm on this computer can be controlled');
     await until('the vm listed as running', () => js(manager, `document.querySelector('#vm-list .state').textContent === 'running'`));
+    const running = await js(manager, `window.arp.update('quiet-vm', { memory: 512 })`);
+    expect((await js(manager, `document.getElementById('vm-settings').disabled`)) && !running.ok && /Shut Quiet VM down first/.test(running.text), `a running vm's settings are closed: ${running.text}`);
     expect((await text(home, 'vms-note')) === '1 of 1 running.', `the home window notices: ${await text(home, 'vms-note')}`);
+
+    // the files inside the vm, in the same window a connected computer's files get
+    {
+      await until('the files button', () => js(session.win, `!document.getElementById('files').hidden && !document.getElementById('files').disabled`));
+      await click(session.win, 'files');
+      await until('the files window', () => session.files && !session.files.webContents.isLoading());
+      const shelves = session.files;
+      await until('the top of the vm', () => js(shelves, `document.querySelectorAll('#right-list li[data-kind="drive"]').length === 1`));
+      const about = await js(shelves, 'window.ardpFiles.about()');
+      expect(about.title === 'Files in Quiet VM' && about.names.right === 'Quiet VM' && !shelves.isVisible(), `the files inside a vm open beside this computer's own: "${about.title}"`);
+      const inside = await js(shelves, `window.ardpFiles.list('right', '/home')`);
+      const seen = (inside.entries || []).map((e) => `${e.kind} ${e.name} ${e.size}`).join(', ');
+      expect(inside.path === '/home' && inside.sep === '/' && seen === 'file notes.txt 14', `a folder inside the vm is listed: ${seen || inside.error}`);
+
+      const mine = fs.realpathSync.native(fs.mkdtempSync(path.join(require('os').tmpdir(), 'arp-mine-')));
+      fs.mkdirSync(path.join(mine, 'Album'));
+      fs.writeFileSync(path.join(mine, 'Album', 'song.bin'), Buffer.alloc(500 * 1024, 7));
+      fs.writeFileSync(path.join(mine, 'Album', 'cover.txt'), 'front');
+      const order = (from, to, folder, item) => js(shelves, `window.ardpFiles.copy(${JSON.stringify({ from, to, folder, items: [item] })})`);
+      const act = (op, args) => js(shelves, `window.ardpFiles.act('right', ${JSON.stringify(op)}, ${JSON.stringify(args)})`);
+      const into = await order('left', 'right', '/home', { path: path.join(mine, 'Album'), name: 'Album', kind: 'folder' });
+      const landed = fs.existsSync(path.join(guest, 'home', 'Album', 'song.bin')) && fs.readFileSync(path.join(guest, 'home', 'Album', 'song.bin')).equals(Buffer.alloc(500 * 1024, 7));
+      expect(into.files === 2 && into.bytes === 500 * 1024 + 5 && landed, `a folder is copied into the vm whole: ${JSON.stringify(into)}`);
+      const out = await order('right', 'left', mine, { path: '/home/notes.txt', name: 'notes.txt', kind: 'file' });
+      expect(out.files === 1 && fs.readFileSync(path.join(mine, 'notes.txt'), 'utf8') === 'from the guest', `a file is copied out of the vm: ${JSON.stringify(out)}`);
+      await act('mkdir', { path: '/home/Inbox' });
+      await act('rename', { path: '/home/notes.txt', to: '/home/Inbox/read me.txt' });
+      const clash = await act('rename', { path: '/home/Album', to: '/home/Inbox' });
+      await act('remove', { path: '/home/Album', name: 'Album' });
+      const tidy = fs.existsSync(path.join(guest, 'home', 'Inbox', 'read me.txt')) && !fs.existsSync(path.join(guest, 'home', 'Album'));
+      expect(tidy && clash.error === 'exists', `inside the vm folders are made, things renamed, moved and deleted, never onto something else: ${clash.error}`);
+      shelves.close();
+      await until('the files window to close', () => !session.files);
+      fs.rmSync(mine, { recursive: true, force: true });
+    }
 
     await click(session.win, 'sysmenu');
     const menu = await menuText(session.win);
@@ -415,6 +473,16 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
       await closeSession(session);
       session = await connectToVm();
       expect(asked.length === 2 && (await js(rdp, `document.getElementById('host-operators').hidden`)), 'once removed it is asked about again');
+
+      // from another computer the files inside a vm go by this computer's own switch for files
+      const peek = () => session.client.listFiles('/home').then((l) => l.error || (l.entries || []).map((e) => e.name).join(', '), (err) => err.code);
+      const closed = await peek();
+      hostService.setAllowFiles(true);
+      const shared = await peek();
+      hostService.setAllowFiles(false);
+      expect(closed === 'denied' && shared === 'Inbox' && (await peek()) === 'denied', `from another computer a vm's files are closed until this computer shares its files: ${closed}, then "${shared}"`);
+      fs.rmSync(guest, { recursive: true, force: true });
+      delete process.env.FAKE_QEMU_GUEST;
       await closeSession(session);
 
       // a computer that shows no identity of its own is asked about every time and cannot be made one
@@ -445,7 +513,7 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
       if (steer) {
         // the other computer's folders: off until someone there says so, then names only
         {
-          const shelf = fs.realpathSync(fs.mkdtempSync(path.join(require('os').tmpdir(), 'arp-shelf-')));
+          const shelf = fs.realpathSync.native(fs.mkdtempSync(path.join(require('os').tmpdir(), 'arp-shelf-')));
           fs.mkdirSync(path.join(shelf, 'Projects'));
           fs.writeFileSync(path.join(shelf, 'notes.txt'), 'hello');
           const told = (win) => js(win, `document.getElementById('message').hidden ? '' : document.getElementById('message-text').textContent`);
@@ -455,21 +523,60 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
           await until('the files window', () => session.files && !session.files.webContents.isLoading());
           const shelves = session.files;
           const refused = await until('the refusal', () => told(shelves));
-          expect(/does not show its files/.test(refused) && !shelves.isVisible(), `files are off until someone at the other computer turns them on: "${refused.slice(0, 44)}…"`);
+          expect(/does not share its files/.test(refused) && !shelves.isVisible(), `files are off until someone at the other computer turns them on: "${refused.slice(0, 44)}…"`);
 
           hostService.setAllowFiles(true);
-          await click(shelves, 'refresh');
-          await until('the disks', () => js(shelves, `document.querySelectorAll('#file-list li[data-kind="drive"]').length > 0`));
-          const listing = await js(shelves, `window.ardpFiles.list(${JSON.stringify(shelf)})`);
+          expect(await js(shelves, `document.querySelectorAll('#left-list li[data-kind="drive"]').length > 0`), "this computer's own disks are listed beside it");
+          await click(shelves, 'right-refresh');
+          await until('the disks', () => js(shelves, `document.querySelectorAll('#right-list li[data-kind="drive"]').length > 0`));
+          const listing = await js(shelves, `window.ardpFiles.list('right', ${JSON.stringify(shelf)})`);
           const seen = (listing.entries || []).map((e) => `${e.kind} ${e.name} ${e.size}`).join(', ');
           expect(listing.path === shelf && seen === 'folder Projects null, file notes.txt 5', `a folder on the other computer is listed: ${seen || listing.error}`);
-          const elsewhere = await js(shelves, `window.ardpFiles.list(${JSON.stringify(process.platform === 'win32' ? '\\\\\\\\server\\\\share' : 'server/share')})`);
+          const elsewhere = await js(shelves, `window.ardpFiles.list('right', ${JSON.stringify(process.platform === 'win32' ? '\\\\\\\\server\\\\share' : 'server/share')})`);
           expect(elsewhere.error === 'denied', `a path that is not on that computer is refused: ${elsewhere.error}`);
           await until('the host to note it', () => hostService.state().sessions.some((s) => s.files));
           expect(await js(rdp, `document.getElementById('host-files').checked && /looked at files/.test(document.querySelector('#host-sessions .who').textContent)`), 'the other computer shows that its files were looked at');
 
+          // the file manager: a folder and its files go across and come back, nothing is replaced
+          const mine = fs.realpathSync.native(fs.mkdtempSync(path.join(require('os').tmpdir(), 'arp-mine-')));
+          fs.mkdirSync(path.join(mine, 'Album'));
+          fs.writeFileSync(path.join(mine, 'Album', 'song.bin'), Buffer.alloc(500 * 1024, 7));
+          fs.writeFileSync(path.join(mine, 'Album', 'cover.txt'), 'front');
+          const order = (from, to, folder, item) => js(shelves, `window.ardpFiles.copy(${JSON.stringify({ from, to, folder, items: [item] })})`);
+          const up = await order('left', 'right', shelf, { path: path.join(mine, 'Album'), name: 'Album', kind: 'folder' });
+          const arrived = fs.existsSync(path.join(shelf, 'Album', 'song.bin')) && fs.readFileSync(path.join(shelf, 'Album', 'song.bin')).equals(Buffer.alloc(500 * 1024, 7)) && fs.readFileSync(path.join(shelf, 'Album', 'cover.txt'), 'utf8') === 'front';
+          expect(up.files === 2 && up.bytes === 500 * 1024 + 5 && arrived, `a folder is copied to the other computer whole: ${JSON.stringify(up)}`);
+          const twice = await order('left', 'right', shelf, { path: path.join(mine, 'Album'), name: 'Album', kind: 'folder' });
+          expect(twice.files === 2 && fs.existsSync(path.join(shelf, 'Album (2)', 'cover.txt')), `copying it again makes a second one beside it: ${JSON.stringify(twice)}`);
+          const down = await order('right', 'left', mine, { path: path.join(shelf, 'notes.txt'), name: 'notes.txt', kind: 'file' });
+          expect(down.files === 1 && fs.readFileSync(path.join(mine, 'notes.txt'), 'utf8') === 'hello', `a file is copied back from it: ${JSON.stringify(down)}`);
+
+          const act = (side, op, args) => js(shelves, `window.ardpFiles.act(${JSON.stringify(side)}, ${JSON.stringify(op)}, ${JSON.stringify(args)})`);
+          await act('right', 'mkdir', { path: path.join(shelf, 'Inbox') });
+          await act('right', 'rename', { path: path.join(shelf, 'notes.txt'), to: path.join(shelf, 'Inbox', 'read me.txt') });
+          const moved = fs.existsSync(path.join(shelf, 'Inbox', 'read me.txt')) && !fs.existsSync(path.join(shelf, 'notes.txt'));
+          const clash = await act('right', 'rename', { path: path.join(shelf, 'Album'), to: path.join(shelf, 'Inbox') });
+          expect(moved && clash.error === 'exists', `folders are made and things renamed and moved there, never onto something else: ${clash.error}`);
+          await act('right', 'remove', { path: path.join(shelf, 'Album (2)'), name: 'Album (2)' });
+          expect(!fs.existsSync(path.join(shelf, 'Album (2)')) && fs.existsSync(path.join(shelf, 'Album')), 'something deleted there leaves its folder');
+
+          // through the page itself: pick a row, press the button
+          await js(shelves, `(async () => { const s = window.ardpShelves; await s.left.go(${JSON.stringify(mine)}); await s.right.go(${JSON.stringify(path.join(shelf, 'Inbox'))}); })()`);
+          await js(shelves, `(() => { const s = window.ardpShelves.left; document.getElementById('left').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); s.list.select(String(s.here.entries.findIndex((e) => e.name === 'notes.txt'))); })()`);
+          const label = await js(shelves, `document.getElementById('send').disabled ? 'disabled' : document.getElementById('send').textContent`);
+          await click(shelves, 'send');
+          await until('the button to copy it', () => fs.existsSync(path.join(shelf, 'Inbox', 'notes.txt')));
+          await until('the list to show it', () => js(shelves, `[...document.querySelectorAll('#right-list li .what')].some((el) => el.textContent === 'notes.txt')`));
+          const said = await text(shelves, 'status');
+          expect(label === 'Copy across →' && /^Copied 1 file, 5 B\.$/.test(said), `the Copy across button copies what is picked: "${label}", "${said}"`);
+          await until('the host to note the changes', () => hostService.state().sessions.some((s) => s.files === 'changed'));
+          expect(await js(rdp, `/changed files/.test(document.querySelector('#host-sessions .who').textContent)`), 'the other computer shows that its files were changed');
+          fs.rmSync(mine, { recursive: true, force: true });
+
           hostService.setAllowFiles(false);
-          const after = await js(shelves, `window.ardpFiles.list(${JSON.stringify(shelf)})`);
+          const after = await js(shelves, `window.ardpFiles.list('right', ${JSON.stringify(shelf)})`);
+          const shut = await order('left', 'right', shelf, { path: path.join(shelf, 'Inbox'), name: 'Inbox', kind: 'folder' });
+          expect(shut.error === 'denied', `and copying stops with it: ${shut.error}`);
           expect(after.error === 'denied', 'unticking the box stops it in the middle of a session');
           shelves.close();
           await until('the files window to close', () => !session.files);
@@ -545,6 +652,33 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
       await sleep(500);
       const after = await leaks();
       expect(after.length === 0, `with private mode on, no window holds an address, a computer name or a code${after.length ? ': ' + after.join(', ') : ''}`);
+
+      // files still open in private mode: the same folders, with whose they are covered
+      if (steer) {
+        await click(session.win, 'files');
+        await until('the files window in private mode', () => session.files && !session.files.webContents.isLoading());
+        const shelves = session.files;
+        await until('its lists', () => js(shelves, '!!(window.ardpShelves && window.ardpShelves.left.here)'));
+        const about = await js(shelves, 'window.ardpFiles.about()');
+        expect(about.title === 'Files on the other computer' && about.names.right === 'The other computer', `in private mode the files button still opens the files window, naming nobody: "${about.title}"`);
+        const account = path.basename(os.homedir());
+        if (['users', 'home'].includes(path.basename(path.dirname(os.homedir())).toLowerCase())) {
+          await js(shelves, `window.ardpShelves.left.go(${JSON.stringify(os.homedir())})`);
+          const bar = await text(shelves, 'left-path');
+          await js(shelves, `window.ardpShelves.left.go(${JSON.stringify(path.dirname(os.homedir()))})`);
+          const rows = await js(shelves, `[...document.querySelectorAll('#left-list li .what')].map((el) => el.textContent)`);
+          const real = await js(shelves, `window.ardpShelves.left.here.entries.some((e) => e.name === ${JSON.stringify(account)} && /^hidden/.test(e.label || ''))`);
+          expect(!bar.includes(account) && /hidden$/.test(bar) && !rows.includes(account) && rows.includes('hidden') && real, `it covers the account name in a path and in a list: ${bar}`);
+        }
+        expect((await leaks()).length === 0, 'and the files window holds no address, computer name or code either');
+        await click(home, 'private-mode');
+        await until('the files window to start over', async () => (await js(shelves, 'window.ardpFiles.about()')).title !== 'Files on the other computer');
+        expect(!shelves.isDestroyed() && session.files === shelves, 'switching private mode leaves the files window open');
+        await click(home, 'private-mode');
+        await until('private mode again', () => hostService.config.data.app.privateMode === true && session.win.getTitle() === title);
+        shelves.close();
+        await until('the files window to close', () => !session.files);
+      }
       expect((await text(session.win, 'title')) === title, 'the session title bar no longer names the computer');
       const saved = hostService.config.data.client.recent.find((r) => r.address === here);
       const byNumber = `Saved computer ${saved.n}`;
@@ -583,6 +717,11 @@ exports.runQuiet = async ({ app, hostService, vms, open, sessions }) => {
       expect((await text(rdp, 'host-code')) === hostService.code && !(await js(rdp, `document.getElementById('address').classList.contains('masked')`)), 'switching it off brings everything back');
 
     }
+
+    // a new name shows everywhere, and the address other computers use stays the same
+    await vms.update('quiet-vm', { name: 'Renamed VM' });
+    const renamed = vms.sources().find((s) => s.id === 'vm:quiet-vm');
+    expect(renamed && renamed.name === 'Renamed VM', `a renamed vm keeps its address: ${renamed && renamed.name}`);
 
     expect(hidden(), 'no window was ever shown');
     await vms.remove('quiet-vm');

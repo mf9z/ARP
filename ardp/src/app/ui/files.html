@@ -32,10 +32,12 @@
       </div>
     </header>
 
-    <div class="bar">
-      <button class="btn small" id="up" type="button" title="The folder this one is in (Backspace)">Up</button>
-      <div class="field readonly where" id="path"></div>
-      <button class="btn small" id="refresh" type="button">Refresh</button>
+    <div class="tools">
+      <button class="btn small" id="new-folder" type="button">New folder</button>
+      <button class="btn small" id="rename" type="button" title="F2">Rename</button>
+      <button class="btn small" id="remove" type="button" title="Delete">Delete</button>
+      <span class="spacer"></span>
+      <button class="btn small" id="send" type="button" title="Or drag it across">Copy across</button>
     </div>
 
     <div class="message" id="message" role="alert" hidden>
@@ -43,11 +45,39 @@
       <span id="message-text"></span>
     </div>
 
-    <div class="heads" aria-hidden="true"><span>Name</span><span>Size</span><span>Changed</span></div>
-    <ul class="listbox" id="file-list" role="listbox" tabindex="0"></ul>
+    <div class="shelves">
+      <section class="shelf" id="left" data-side="left">
+        <div class="shelf-name" id="left-name"></div>
+        <div class="bar">
+          <button class="btn small" id="left-up" type="button" title="The folder this one is in (Backspace)">Up</button>
+          <div class="field readonly where" id="left-path"></div>
+          <button class="btn small" id="left-refresh" type="button">Refresh</button>
+        </div>
+        <div class="heads" aria-hidden="true"><span>Name</span><span>Size</span><span>Changed</span></div>
+        <ul class="listbox file-list" id="left-list" role="listbox" tabindex="0"></ul>
+      </section>
+      <section class="shelf" id="right" data-side="right">
+        <div class="shelf-name" id="right-name"></div>
+        <div class="bar">
+          <button class="btn small" id="right-up" type="button" title="The folder this one is in (Backspace)">Up</button>
+          <div class="field readonly where" id="right-path"></div>
+          <button class="btn small" id="right-refresh" type="button">Refresh</button>
+        </div>
+        <div class="heads" aria-hidden="true"><span>Name</span><span>Size</span><span>Changed</span></div>
+        <ul class="listbox file-list" id="right-list" role="listbox" tabindex="0"></ul>
+      </section>
+    </div>
+
+    <form class="ask" id="ask" autocomplete="off" hidden>
+      <label for="ask-name" id="ask-label"></label>
+      <input class="field" id="ask-name" type="text" maxlength="255" spellcheck="false" />
+      <button class="btn small default" type="submit">OK</button>
+      <button class="btn small" id="ask-cancel" type="button">Cancel</button>
+    </form>
 
     <footer class="statusbar">
       <div class="pane grow" id="status">Reading…</div>
+      <button class="btn small" id="stop" type="button" hidden>Stop</button>
     </footer>
 
     <script src="listbox.js"></script>

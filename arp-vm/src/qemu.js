@@ -60,9 +60,19 @@ function accelerators(arch = 'x86_64', platform = process.platform, host = HOST)
 // qemu splits option values on commas, so a real one is written twice
 const escape = (value) => String(value).replace(/,/g, ',,');
 
+// a private line to the helper inside the guest, for the guests that have one. a pipe on
+// windows and a socket file elsewhere, never a network port: the guest cannot reach it
+// from its own side, and neither can another computer
+function line(agent) {
+  if (!agent) return [];
+  const where = agent.pipe ? `pipe,id=agent,path=${escape(agent.pipe)}` : `socket,id=agent,path=${escape(agent.socket)},server=on,wait=off`;
+  return ['-device', 'virtio-serial-pci', '-chardev', where, '-device', 'virtserialport,chardev=agent,name=org.qemu.guest_agent.0'];
+}
+
 // the same for every guest: where the screen is, and how qemu is told what to do
-function common(vnc) {
+function common(vnc, agent) {
   return [
+    ...line(agent),
     // the screen only answers to the password set over the control channel after start
     '-display',
     'none',
@@ -83,7 +93,7 @@ function common(vnc) {
   ];
 }
 
-function pcArgs(vm, { vnc, accel, platform = process.platform, host = HOST }) {
+function pcArgs(vm, { vnc, accel, agent, platform = process.platform, host = HOST }) {
   const args = ['-name', `guest=${escape(vm.name)}`, '-machine', 'q35'];
   for (const way of accel || accelerators('x86_64', platform, host)) args.push('-accel', way);
   // off windows, ask for the fullest processor: the host's own under a hypervisor,
@@ -100,12 +110,12 @@ function pcArgs(vm, { vnc, accel, platform = process.platform, host = HOST }) {
   args.push('-usb', '-device', 'usb-tablet');
   args.push('-nic', 'user,model=e1000');
   args.push('-rtc', 'base=localtime');
-  return [...args, ...common(vnc)];
+  return [...args, ...common(vnc, agent)];
 }
 
 // an arm guest is a different machine: no bios, no ide, no ps/2. it boots from uefi
 // and everything hangs off pci and usb
-function armArgs(vm, { vnc, firmware, accel, platform = process.platform, host = HOST }) {
+function armArgs(vm, { vnc, firmware, accel, agent, platform = process.platform, host = HOST }) {
   if (!firmware) throw new Error('The QEMU on this computer cannot run ARM virtual machines.');
   const args = ['-name', `guest=${escape(vm.name)}`, '-machine', 'virt'];
   for (const way of accel || accelerators('aarch64', platform, host)) args.push('-accel', way);
@@ -124,7 +134,7 @@ function armArgs(vm, { vnc, firmware, accel, platform = process.platform, host =
   args.push('-device', 'virtio-gpu-pci');
   args.push('-nic', 'user,model=virtio-net-pci');
   args.push('-rtc', 'base=utc');
-  return [...args, ...common(vnc)];
+  return [...args, ...common(vnc, agent)];
 }
 
 function buildArgs(vm, options) {

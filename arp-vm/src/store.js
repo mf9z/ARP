@@ -9,6 +9,7 @@ const { Vm } = require('./vm');
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}$/;
 const VARS = 'efi-vars.fd';
+const GB = 1024 ** 3;
 
 const slug = (name) =>
   name
@@ -29,6 +30,8 @@ function installer(file) {
   return iso;
 }
 
+const busy = (vm) => new Error(`${vm.name} is being changed. Try again in a moment.`);
+
 const within = (value, min, max, what) => {
   const n = Number(value);
   if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${what} must be between ${min} and ${max}.`);
@@ -37,12 +40,14 @@ const within = (value, min, max, what) => {
 
 // the vms on this machine: one folder each, holding vm.json and the disk
 class VmStore extends EventEmitter {
-  constructor(dir, { binary, launcher, makeDisk } = {}) {
+  constructor(dir, { binary, launcher, makeDisk, growDisk, sizeDisk } = {}) {
     super();
     this.dir = dir;
     this.binary = binary === undefined ? qemu.findQemu(process.env.ARP_QEMU) : binary;
     this.launcher = launcher;
     this.makeDisk = makeDisk || ((file, gb) => this._qemuImg(['create', '-f', 'qcow2', file, `${gb}G`]));
+    this.growDisk = growDisk || ((file, gb) => this._qemuImg(['resize', '-f', 'qcow2', file, `${gb}G`]));
+    this.sizeDisk = sizeDisk || ((file) => this._diskGb(file));
     this.vms = new Map();
     this._load();
   }
@@ -72,10 +77,10 @@ class VmStore extends EventEmitter {
 
   async create({ name, memory = 2048, cpus = 2, diskGb = 32, iso = '', arch = '' }) {
     if (!this.available) throw new Error('QEMU is not installed on this computer.');
-    name = String(name || '').trim();
-    if (!NAME.test(name)) throw new Error('Use up to 32 letters, digits, spaces, dots or dashes for the name.');
-    const id = slug(name);
-    if (!id || this.vms.has(id)) throw new Error('There is already a virtual machine with that name.');
+    name = this._name(name);
+    // the folder is named after the vm. where a renamed vm still has that folder, a number is added
+    let id = slug(name);
+    for (let n = 2; this.vms.has(id) || fs.existsSync(path.join(this.dir, id)); n++) id = `${slug(name)}-${n}`;
     memory = within(memory, 256, 262144, 'Memory');
     cpus = within(cpus, 1, 64, 'Processors');
     diskGb = within(diskGb, 1, 4096, 'Disk size');
@@ -84,7 +89,7 @@ class VmStore extends EventEmitter {
     if (!this.archs.includes(arch)) throw new Error('The QEMU on this computer cannot run that kind of virtual machine.');
 
     const home = path.join(this.dir, id);
-    const config = { id, name, arch, memory, cpus, iso, disk: path.join(home, 'disk.qcow2'), vars: '', created: new Date().toISOString() };
+    const config = { id, name, arch, memory, cpus, diskGb, iso, disk: path.join(home, 'disk.qcow2'), vars: '', created: new Date().toISOString() };
     fs.mkdirSync(home, { recursive: true });
     try {
       await this.makeDisk(config.disk, diskGb);
@@ -102,23 +107,65 @@ class VmStore extends EventEmitter {
     return this._add(config);
   }
 
-  update(id, changes) {
+  // changes a vm that is off: a running one would not notice. only what is named in
+  // changes is touched, and nothing is written down unless all of it worked
+  async update(id, changes = {}) {
     const vm = this.get(id);
     if (!vm) throw new Error('That virtual machine does not exist.');
+    if (vm.held) throw busy(vm);
+    if (vm.state !== 'stopped') throw new Error(`Shut ${vm.name} down first.`);
     const next = { ...vm.config };
+    if (changes.name !== undefined) next.name = this._name(changes.name, id);
     if (changes.memory !== undefined) next.memory = within(changes.memory, 256, 262144, 'Memory');
     if (changes.cpus !== undefined) next.cpus = within(changes.cpus, 1, 64, 'Processors');
     if (changes.iso !== undefined) next.iso = installer(changes.iso);
+    if (changes.diskGb !== undefined) {
+      const wanted = within(changes.diskGb, 1, 4096, 'Disk size');
+      // it must not be switched on while its disk is being worked on
+      vm.held = true;
+      try {
+        next.diskGb = await this._grow(vm, wanted);
+      } finally {
+        vm.held = false;
+      }
+    }
     vm.config = next;
     this._save(next);
     this.emit('change');
     return vm;
   }
 
+  // a name as it is kept. two vms cannot go by one, however it is capitalised or spaced
+  _name(given, except) {
+    const name = String(given || '').trim();
+    if (!NAME.test(name)) throw new Error('Use up to 32 letters, digits, spaces, dots or dashes for the name.');
+    if (this.list().some((vm) => vm.id !== except && slug(vm.name) === slug(name))) throw new Error('There is already a virtual machine with that name.');
+    return name;
+  }
+
+  // a disk only ever gets bigger: making one smaller cuts off whatever the guest keeps at the end.
+  // the disk itself is asked how big it is, whatever was written down
+  async _grow(vm, wanted) {
+    const now = (await this.sizeDisk(vm.config.disk).catch(() => 0)) || vm.config.diskGb || 0;
+    if (wanted < now) throw new Error(`The disk is ${now} GB. It can be made bigger, not smaller.`);
+    if (wanted > now) await this.growDisk(vm.config.disk, wanted);
+    return wanted;
+  }
+
+  // a vm made before sizes were written down has its disk measured once
+  async _measure(vm) {
+    const gb = await this.sizeDisk(vm.config.disk).catch(() => 0);
+    if (!gb || vm.config.diskGb || this.vms.get(vm.id) !== vm) return;
+    vm.config = { ...vm.config, diskGb: gb };
+    this._save(vm.config);
+    this.emit('change');
+  }
+
   // deletes the vm and its disk for good
   async remove(id) {
     const vm = this.get(id);
     if (!vm) return;
+    if (vm.held) throw busy(vm);
     if (vm.state !== 'stopped') throw new Error(`Shut ${vm.name} down first.`);
     fs.rmSync(path.join(this.dir, id), { recursive: true, force: true });
     this.vms.delete(id);
@@ -147,17 +194,19 @@ class VmStore extends EventEmitter {
         } catch {}
         // the disk is always the one in the vm's own folder, whatever the file says. so is the firmware's memory
         const vars = path.join(this.dir, entry.name, VARS);
-        this._add({
+        const vm = this._add({
           id: entry.name,
           name: String(saved.name),
           arch: saved.arch === 'aarch64' ? 'aarch64' : 'x86_64',
           vars: fs.existsSync(vars) ? vars : '',
           memory: within(saved.memory, 256, 262144, 'Memory'),
           cpus: within(saved.cpus, 1, 64, 'Processors'),
+          diskGb: Number.isInteger(saved.diskGb) && saved.diskGb >= 1 && saved.diskGb <= 4096 ? saved.diskGb : 0,
           iso,
           disk: path.join(this.dir, entry.name, 'disk.qcow2'),
           created: String(saved.created || ''),
         });
+        if (!vm.config.diskGb) this._measure(vm);
       } catch {}
     }
   }
@@ -176,11 +225,18 @@ class VmStore extends EventEmitter {
 
   _qemuImg(args) {
     return new Promise((resolve, reject) => {
-      execFile(this.binary.img, args, { windowsHide: true }, (err, _out, stderr) => {
-        if (err) reject(new Error(String(stderr).trim().split(/\r?\n/).pop() || 'The disk could not be created.'));
-        else resolve();
+      execFile(this.binary.img, args, { windowsHide: true }, (err, out, stderr) => {
+        if (err) reject(new Error(String(stderr).trim().split(/\r?\n/).pop() || 'QEMU could not work on the disk.'));
+        else resolve(String(out));
       });
     });
+  }
+
+  // how big the guest thinks its disk is, in whole gigabytes. 0 when there is no qemu to ask
+  async _diskGb(file) {
+    if (!this.binary) return 0;
+    const bytes = Number(JSON.parse(await this._qemuImg(['info', '--output=json', '-f', 'qcow2', file]))['virtual-size']);
+    return bytes > 0 ? Math.ceil(bytes / GB) : 0;
   }
 }
 

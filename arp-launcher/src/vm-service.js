@@ -9,9 +9,10 @@ const { FrameSource } = require('ardp/src/app/host/frame-source');
 const CTRL_ALT_DEL = ['ControlLeft', 'AltLeft', 'Delete'];
 
 class VmService extends EventEmitter {
-  constructor({ dir, store, allowControl }) {
+  constructor({ dir, store, allowControl, allowFiles }) {
     super();
     this.allowControl = allowControl || (() => true);
+    this.allowFiles = allowFiles || (() => false);
     // ARP_FAKE_QEMU=1 swaps qemu for a stand-in that shows a test picture
     if (!store && !app.isPackaged && process.env.ARP_FAKE_QEMU === '1') store = require('arp-vm/dev/stand-in')();
     this.store = new VmStore(path.join(dir, 'vms'), store);
@@ -36,6 +37,12 @@ class VmService extends EventEmitter {
 
   create(spec) {
     return this.store.create(spec);
+  }
+
+  async update(id, changes) {
+    await this.store.update(id, changes);
+    // whoever connects next finds it under the name it has now
+    this.made.delete(id);
   }
 
   start(id) {
@@ -67,6 +74,9 @@ class VmService extends EventEmitter {
       name: vm.name,
       state: () => vm.state,
       allowControl: this.allowControl,
+      allowFiles: this.allowFiles,
+      // the files inside it, for as long as it runs and has a helper in there to ask
+      fileWork: (op, args) => vm.files(op, args),
       // connecting to a vm that is off turns it on
       connect: async () => {
         await vm.start();

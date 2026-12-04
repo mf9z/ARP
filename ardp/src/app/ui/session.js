@@ -154,9 +154,10 @@
         ? 'The other computer only lets you watch.'
         : 'Click to use your mouse and keyboard on the other computer.';
 
-    // folders belong to a desktop, and to someone who has been given control of it
+    // files belong to someone who has been given control: a desktop's own, or the ones
+    // inside a virtual machine
     const files = $('files');
-    files.hidden = !opened || ended || opened.kind !== 'desktop';
+    files.hidden = !opened || ended;
     files.disabled = !opened || !opened.control || !live;
 
     const item = menu.querySelector('[data-action="viewonly"]');

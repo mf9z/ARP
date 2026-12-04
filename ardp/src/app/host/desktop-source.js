@@ -1,11 +1,11 @@
 'use strict';
 
-const { desktopCapturer, screen, clipboard, systemPreferences } = require('electron');
+const { desktopCapturer, screen, clipboard, systemPreferences, shell } = require('electron');
 const { Source, SourceStream } = require('../../host/source');
 const { ArdpError } = require('../../protocol/errors');
 const { Encoder } = require('./encoder');
 const quality = require('./quality');
-const { listFolder } = require('../../host/files');
+const files = require('../../host/files');
 
 const MAX_CLIPBOARD = 1024 * 1024;
 
@@ -21,12 +21,13 @@ function inputRect(display) {
 }
 
 class DesktopSource extends Source {
-  constructor({ name, input, allowControl, allowFiles }) {
+  constructor({ name, input, allowControl, allowFiles, bin = true }) {
     super();
     this.name = name;
     this.input = input;
     this.allowControl = allowControl || (() => true);
     this.allowFiles = allowFiles || (() => false);
+    this.bin = bin;
     this.active = null;
   }
 
@@ -185,7 +186,13 @@ class DesktopStream extends SourceStream {
   // asked again every time, so unticking the box takes effect in the middle of a session
   async files(path) {
     if (this.closed || !this.info.control || !this.source.allowFiles()) throw new ArdpError('denied', 'That computer does not show its files.');
-    return listFolder(path);
+    return files.listFolder(path);
+  }
+
+  // copying and changing files goes by the same switch. what is thrown away lands in the bin
+  async file(op, args) {
+    if (this.closed || !this.info.control || !this.source.allowFiles()) throw new ArdpError('denied', 'That computer does not show its files.');
+    return files.work(op, args, { trash: this.source.bin ? (file) => shell.trashItem(file) : null });
   }
 
   clipboard(text) {

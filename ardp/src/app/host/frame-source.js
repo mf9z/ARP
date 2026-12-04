@@ -11,7 +11,7 @@ const failure = (err) => (err instanceof ArdpError ? err : new ArdpError('captur
 // connect() resolves with a display: { width, height, refresh(), input(event), close() }
 // that emits rect, frame, resize and close
 class FrameSource extends Source {
-  constructor({ id, kind, name, connect, state, allowControl, actions = {} }) {
+  constructor({ id, kind, name, connect, state, allowControl, allowFiles, fileWork, actions = {} }) {
     super();
     this.id = id;
     this.kind = kind;
@@ -20,6 +20,9 @@ class FrameSource extends Source {
     this.state = state || (() => undefined);
     this.actions = actions;
     this.allowControl = allowControl || (() => true);
+    // some sources have files of their own, like the disk inside a vm
+    this.fileWork = fileWork || null;
+    this.allowFiles = allowFiles || (() => false);
     this.active = null;
     this._opening = null;
   }
@@ -81,6 +84,7 @@ class FrameStream extends SourceStream {
       width: display.width,
       height: display.height,
       control,
+      files: control && this._mayUseFiles(),
       actions: control ? Object.keys(source.actions) : [],
     };
   }
@@ -171,6 +175,25 @@ class FrameStream extends SourceStream {
 
   input(event) {
     if (!this.closed && this.info.control) this.display.input(event);
+  }
+
+  // whoever sits at this computer may always use the files inside their own vm. anyone
+  // else only while this computer shares its files, and it is asked again every time
+  _mayUseFiles() {
+    return !this.closed && !this.request.viewOnly && !!this.source.fileWork && (this.request.peer.local === true || (this.source.allowControl() && this.source.allowFiles()));
+  }
+
+  files(path) {
+    return this.file('list', { path });
+  }
+
+  async file(op, args) {
+    if (!this.info.control || !this._mayUseFiles()) throw new ArdpError('denied');
+    try {
+      return await this.source.fileWork(op, args);
+    } catch (err) {
+      throw new ArdpError(err && typeof err.code === 'string' && /^[a-z_]{1,32}$/.test(err.code) ? err.code : 'unavailable');
+    }
   }
 
   action(name) {

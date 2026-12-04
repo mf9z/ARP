@@ -139,16 +139,45 @@ class ArdpClient extends EventEmitter {
   // the names in one folder of the computer this is connected to. the host has no such question to ask
   listFiles(path) {
     if (!this._connected || this._closed) return Promise.reject(new ArdpError('closed', 'Not connected.'));
+    return this._ask((id) => this.channel.sendJson(T.FILES, { id, path: String(path || '') }), 10000);
+  }
+
+  // a new folder, a new name, or something thrown away on the host. resolves with what the host said
+  fileDo(op, args = {}) {
+    return this._ask((id) => this.channel.sendJson(T.FILE_DO, { ...args, id, op }));
+  }
+
+  // a piece of a file on the host, as bytes. a short piece is the end of the file
+  readFile(path, offset, length) {
+    return this._ask((id) => this.channel.sendJson(T.FILE_DO, { id, op: 'read', path, offset, length }));
+  }
+
+  // the next piece of a file being put on the host
+  writeFile(path, offset, bytes) {
+    return this._ask((id) => this.channel.send(T.FILE_PUT, wire.packFilePut({ id, offset, path }, bytes)));
+  }
+
+  // every question about files carries a number, and its answer comes back under it
+  _ask(send, wait = 30000) {
+    if (!this._connected || this._closed) return Promise.reject(new ArdpError('closed', 'Not connected.'));
     this._nextList = (this._nextList % 0x7fffffff) + 1;
     const id = this._nextList;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this._lists.delete(id);
         reject(new ArdpError('timeout', 'The other computer did not answer.'));
-      }, 10000);
+      }, wait);
       this._lists.set(id, { resolve, reject, timer });
-      this.channel.sendJson(T.FILES, { id, path: String(path || '') });
+      send(id);
     });
+  }
+
+  _answer(id, settle) {
+    const asked = this._lists.get(id);
+    if (!asked) return;
+    this._lists.delete(id);
+    clearTimeout(asked.timer);
+    settle(asked);
   }
 
   sendClipboard(text) {
@@ -233,6 +262,12 @@ class ArdpClient extends EventEmitter {
       this.emit('video-frame', wire.unpackVideoFrame(payload));
       return;
     }
+    if (type === T.FILE_DATA) {
+      const { id, bytes } = wire.unpackFileData(payload);
+      // copied, because the buffer it came in is reused
+      this._answer(id, (asked) => asked.resolve(Buffer.from(bytes)));
+      return;
+    }
     const msg = wire.parseJson(payload);
 
     if (type === T.ERROR || type === T.CLOSE) {
@@ -263,14 +298,13 @@ class ArdpClient extends EventEmitter {
       case T.CLIPBOARD:
         if (typeof msg.text === 'string') this.emit('clipboard', msg.text);
         break;
-      case T.FILE_LIST: {
-        const asked = this._lists.get(msg.id);
-        if (!asked) break;
-        this._lists.delete(msg.id);
-        clearTimeout(asked.timer);
-        asked.resolve(msg);
+      case T.FILE_LIST:
+        this._answer(msg.id, (asked) => asked.resolve(msg));
         break;
-      }
+      case T.FILE_DONE:
+        // a refusal is a short word of ours, like every reason the host gives
+        this._answer(msg.id, (asked) => (msg.error === undefined ? asked.resolve(msg) : asked.reject(new ArdpError(typeof msg.error === 'string' && /^[a-z_]{1,32}$/.test(msg.error) ? msg.error : 'unavailable'))));
+        break;
       default:
         break;
     }

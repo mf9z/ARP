@@ -21,6 +21,8 @@ computers that only connect.
 ## How it works
 
 1. A VM is a folder with a `vm.json` and a qcow2 disk made by `qemu-img`.
+   While it is off its name, memory, processors and installer can be changed
+   and its disk can be grown. The folder keeps the name it was made with.
 2. Starting one runs QEMU with no window of its own. Control goes over pipes
    only ARP holds, so there is no control port for anything else to find. The
    screen listens on this computer only, behind a random password set at
@@ -30,6 +32,40 @@ computers that only connect.
 4. Mouse and keys arrive as ardp input events and go into the guest: absolute
    pointer positions and physical key scancodes, so the guest's own keyboard
    layout decides what is typed.
+5. Every start also gives the guest a private line (a virtio serial port) to
+   ARP, for the QEMU guest agent. Through it ARP reads and changes the files
+   inside the guest.
+
+## Files inside a VM
+
+**Files** in a VM's session window shows the inside of its disk next to your
+own computer: browse, copy both ways, drag and drop, make folders, rename,
+move and delete, the same window a connected computer gets.
+
+ARP does not open the disk file. It asks a helper inside the running guest,
+the QEMU guest agent, so the guest has to be started, and the agent installed
+in it once:
+
+| guest  | run inside it |
+|--------|---------------|
+| Ubuntu, Debian | `sudo apt install qemu-guest-agent`, then restart the VM |
+| Alpine | `apk add qemu-guest-agent`, `rc-update add qemu-guest-agent`, `rc-service qemu-guest-agent start` |
+
+A VM that was already running when ARP was updated has to be shut down and
+started again to get the line.
+
+- Linux guests only. A Windows guest answers that it is not supported yet.
+- The agent runs as root in the guest, so every file in it can be reached.
+  What you copy in belongs to whoever owns the folder it lands in.
+- What you delete in a guest is gone for good. There is no bin to reach.
+- The line is a named pipe on Windows and a socket in a private folder
+  elsewhere, with a new random name at every start. It is not a network
+  port, and the guest cannot use it to reach this computer: ARP asks, the
+  guest only answers.
+- Someone connected from another computer gets at a VM's files only with
+  control, and only while this computer shares its own files.
+- If QEMU will not start with the line, the VM is started without it and
+  **Files** says so.
 5. Shut down presses the guest's power button. If it ignores that for 30
    seconds it is switched off.
 
@@ -61,6 +97,7 @@ display.refresh();
 display.input({ t: 'key', code: 'Enter', down: true });
 
 await vm.stop();
+await store.update(vm.id, { memory: 8192, diskGb: 128, iso: '' });   // only while it is off; a disk only grows
 ```
 
 ## Development
@@ -93,6 +130,9 @@ npx electron arp-launcher/scripts/vm-check.js --real
 
 - No TPM, so Windows 11 will not install without its usual workarounds.
 - No sound and no clipboard between the guest and you.
+- Files inside a VM have been tested against a stand-in for the guest agent
+  and with the real QEMU as far as opening the line. They have not yet been
+  tried against a real agent in a real guest.
 - A guest can reach network services that listen only on this computer
   (127.0.0.1) through its own gateway address; that is how QEMU's built-in
   networking works. ARP's own listeners all need a secret, other programs'

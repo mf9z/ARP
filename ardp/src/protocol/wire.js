@@ -32,12 +32,16 @@ const T = Object.freeze({
   ACTION: 0x60,
   FILES: 0x61,
   FILE_LIST: 0x62,
+  FILE_DO: 0x63,
+  FILE_DONE: 0x64,
+  FILE_PUT: 0x65,
+  FILE_DATA: 0x66,
 });
 
 // a connection has a direction and keeps it: the client asks and steers, the host shows.
 // a message that belongs to the other role ends the connection
-const FROM_CLIENT = new Set([T.HELLO, T.AUTH, T.OPEN, T.VIDEO_KEY, T.VIDEO_ACK, T.INPUT, T.ACTION, T.FILES]);
-const FROM_HOST = new Set([T.CHALLENGE, T.WELCOME, T.OPENED, T.WAIT, T.VIDEO_CONFIG, T.VIDEO_FRAME, T.FILE_LIST]);
+const FROM_CLIENT = new Set([T.HELLO, T.AUTH, T.OPEN, T.VIDEO_KEY, T.VIDEO_ACK, T.INPUT, T.ACTION, T.FILES, T.FILE_DO, T.FILE_PUT]);
+const FROM_HOST = new Set([T.CHALLENGE, T.WELCOME, T.OPENED, T.WAIT, T.VIDEO_CONFIG, T.VIDEO_FRAME, T.FILE_LIST, T.FILE_DONE, T.FILE_DATA]);
 
 const EMPTY = Buffer.alloc(0);
 
@@ -136,6 +140,38 @@ function unpackVideoFrame(payload) {
   };
 }
 
+// a piece of a file on its way to the host: id u32, offset u64, the length of the path u16,
+// the path, then the bytes that go at that offset
+function packFilePut({ id, offset, path }, bytes) {
+  const where = Buffer.from(String(path), 'utf8');
+  const head = Buffer.allocUnsafe(14);
+  head.writeUInt32BE(id >>> 0, 0);
+  head.writeBigUInt64BE(BigInt(offset), 4);
+  head.writeUInt16BE(where.length, 12);
+  return Buffer.concat([head, where, bytes]);
+}
+
+function unpackFilePut(payload) {
+  if (payload.length < 14) throw new ProtocolError('short file piece');
+  const length = payload.readUInt16BE(12);
+  if (payload.length < 14 + length) throw new ProtocolError('short file piece');
+  const offset = payload.readBigUInt64BE(4);
+  if (offset > BigInt(Number.MAX_SAFE_INTEGER)) throw new ProtocolError('impossible file offset');
+  return { id: payload.readUInt32BE(0), offset: Number(offset), path: payload.toString('utf8', 14, 14 + length), bytes: payload.subarray(14 + length) };
+}
+
+// a piece of a file on its way back: id u32, then the bytes
+function packFileData(id, bytes) {
+  const head = Buffer.allocUnsafe(4);
+  head.writeUInt32BE(id >>> 0, 0);
+  return Buffer.concat([head, bytes]);
+}
+
+function unpackFileData(payload) {
+  if (payload.length < 4) throw new ProtocolError('short file piece');
+  return { id: payload.readUInt32BE(0), bytes: payload.subarray(4) };
+}
+
 module.exports = {
   ALPN,
   VERSION,
@@ -152,4 +188,8 @@ module.exports = {
   packVideoHead,
   unpackVideoFrame,
   VIDEO_HEAD,
+  packFilePut,
+  unpackFilePut,
+  packFileData,
+  unpackFileData,
 };

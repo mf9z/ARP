@@ -47,6 +47,7 @@
 
       <div class="actions">
         <button class="btn" id="vm-new" type="button">New...</button>
+        <button class="btn" id="vm-settings" type="button">Settings...</button>
         <span class="spacer"></span>
         <button class="btn default" id="vm-open" type="button">Open</button>
         <button class="btn" id="vm-power" type="button">Start</button>
@@ -55,7 +56,7 @@
 
       <form id="vm-form" autocomplete="off" hidden>
         <fieldset class="group">
-          <legend>New virtual machine</legend>
+          <legend id="vm-form-title">New virtual machine</legend>
           <div class="form">
             <label for="vm-name">Name:</label>
             <input class="field" id="vm-name" type="text" maxlength="32" placeholder="Windows 11" spellcheck="false" />
@@ -72,6 +73,7 @@
             <label for="vm-iso">Installer:</label>
             <span class="pick"><input class="field" id="vm-iso" type="text" placeholder="an .iso to install from (optional)" spellcheck="false" /><button class="btn small" id="vm-browse" type="button">Browse...</button></span>
           </div>
+          <p class="note dim" id="vm-note" hidden>The disk can be made bigger, not smaller. The system inside still has to be told to use the extra room.</p>
           <div class="actions">
             <span class="spacer"></span>
             <button class="btn default" id="vm-create" type="submit">Create</button>

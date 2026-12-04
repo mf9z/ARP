@@ -43,7 +43,7 @@ const ASK_SECONDS = 30;
 const WINDOWS = {
   home: { file: path.join(__dirname, 'ui', 'home.html'), preload: path.join(__dirname, 'preload', 'home.js'), width: 400, title: product.arp.name },
   rdp: { file: path.join(KIT, 'launcher.html'), preload: path.join(ARDP, 'src', 'app', 'preload', 'launcher.js'), width: 432, title: product.ardp.name },
-  vms: { file: path.join(__dirname, 'ui', 'vms.html'), preload: path.join(__dirname, 'preload', 'vms.js'), width: 432, title: 'Virtual machines' },
+  vms: { file: path.join(__dirname, 'ui', 'vms.html'), preload: path.join(__dirname, 'preload', 'vms.js'), width: 500, title: 'Virtual machines' },
 };
 
 // lets this app's pages use ardp's stylesheet, logo and scripts wherever ardp is installed
@@ -564,9 +564,9 @@ function main() {
             ? { response: 0 }
             : await ask(windows.rdp, {
                 type: 'warning',
-                message: 'Let connected computers see the files on this computer?',
+                message: 'Let connected computers use the files on this computer?',
                 detail:
-                  'A computer that has control will be able to look through every folder this account can, without anything showing on this screen. It sees names, sizes and dates. It cannot open, copy or change a file this way.',
+                  'A computer that has control will be able to look through every folder this account can, copy files out and in, rename them and delete them, without anything showing on this screen. What it deletes goes to the Recycle Bin or Trash.',
                 buttons: ['Let them', 'Cancel'],
               });
           if (response === 0) hostService.setAllowFiles(true);
@@ -630,6 +630,7 @@ function main() {
     };
     handle('vm:state', () => vmsView());
     handle('vm:create', (_e, spec) => vmCall(() => vms.create(withIso(spec || {}))));
+    handle('vm:update', (_e, id, changes) => vmCall(() => vms.update(String(id), withIso(changes && typeof changes === 'object' ? changes : {}))));
     handle('vm:start', (_e, id) => vmCall(() => vms.start(id)));
     handle('vm:stop', (_e, id, force) => vmCall(() => vms.stop(id, force === true)));
     handle('vm:remove', async (_e, id) => {
@@ -720,8 +721,8 @@ function main() {
 
     const dir = app.getPath('userData');
     config = new Config(dir);
-    vms = new VmService({ dir, allowControl: () => config.data.host.allowControl !== false });
-    hostService = new HostService({ config, dir, version: app.getVersion(), extraSources: () => vms.sources(), approve });
+    vms = new VmService({ dir, allowControl: () => config.data.host.allowControl !== false, allowFiles: () => config.data.host.allowFiles === true });
+    hostService = new HostService({ config, dir, version: app.getVersion(), extraSources: () => vms.sources(), approve, bin: !selftest });
     registerIpc();
     try {
       await hostService.init();
